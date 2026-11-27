@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#10121a">
+<meta name="description" content="FitRPG - trening jako gra RPG">
+<meta name="robots" content="noindex, nofollow">
+<title>FitRPG</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css?v=1bd7f488">
+</head>
+<body>
+<div id="loader">
+  <img src="icons/icon-192.png" alt="" width="96" height="96">
+  <h1>FitRPG</h1>
+  <p id="loader-msg">Uruchamianie silnika gry…</p>
+  <p class="muted small">Pierwsze uruchomienie pobiera silnik (ok. 10 MB), potem aplikacja działa także bez internetu.</p>
+</div>
+
+<header id="top" hidden>
+  <div class="ring" id="ring"><span id="lvl">1</span></div>
+  <div class="who">
+    <div class="name"><span id="hname">Bohater</span> <span id="htitle" class="title"></span></div>
+    <div class="bar"><i id="hbar"></i></div>
+    <div class="muted small" id="hinfo"></div>
+  </div>
+  <div class="today"><span class="muted small">DZIŚ</span><b id="htoday">+0</b></div>
+</header>
+
+<main id="main" hidden></main>
+
+<nav id="nav" hidden>
+  <button data-tab="train" class="on"><span>🏋️</span>Trening</button>
+  <button data-tab="quests"><span>⭐</span>Zadania<i id="nq"></i></button>
+  <button data-tab="dungeons"><span>⚔️</span>Dungeony<i id="ndg" class="run"></i></button>
+  <button data-tab="history"><span>📅</span>Historia</button>
+  <button data-tab="more"><span>☰</span>Więcej</button>
+</nav>
+
+<div id="modal" hidden><div class="sheet" id="sheet"></div></div>
+<div id="toast" hidden></div>
+<div id="update" hidden>Dostępna nowa wersja FitRPG - dotknij, aby odświeżyć</div>
+
+<script src="rysunki.js?v=1bd7f488"></script>
+<script src="app.js?v=1bd7f488"></script>
+</body>
+</html>
