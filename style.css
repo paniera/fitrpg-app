@@ -162,5 +162,15 @@ button:disabled { opacity: .5; }
 .item.cur .nm > span { display: block; }
 .item.fut { opacity: .45; }
 
+/* v2.1: ustawienia, profile, kody QR (przekazanie profilu, link do aplikacji) */
+.gear { flex: none; background: none; border: 0; font-size: 22px; padding: 4px 2px 4px 6px; line-height: 1; }
+.pill.on { background: #213a2c; color: var(--green); }
+.center { text-align: center; }
+.qrbox { background: #fff; border-radius: 12px; padding: 6px; margin: 10px auto 8px; max-width: 340px; }
+.qrbox canvas { width: 100%; height: auto; display: block; image-rendering: pixelated; }
+.pxgrid { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 6px; }
+.pxgrid i { width: 12px; height: 12px; border-radius: 3px; background: var(--card); border: 1px solid var(--line); }
+.pxgrid i.on { background: var(--green); border-color: var(--green); }
+
 #toast { position: fixed; left: 50%; bottom: calc(76px + var(--safe-b)); transform: translateX(-50%); z-index: 30; background: #262b3a; border: 1px solid var(--line); padding: 10px 16px; border-radius: 12px; max-width: 90vw; }
 #update { position: fixed; top: 0; left: 0; right: 0; z-index: 40; background: var(--gold); color: #1b1606; font-weight: 700; padding: 12px; text-align: center; }

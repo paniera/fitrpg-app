@@ -1,23 +1,25 @@
-/* FitRPG MOBILE - interfejs w przeglądarce (telefon z Androidem / komputer).
+/* FitRPG MOBILE - interfejs w przeglądarce (telefon z Androidem, iPhone, komputer).
    Logika gry: fitrpg_core.py (ten sam rdzeń co na komputerze) uruchamiany przez Pyodide; most: fitrpg_web.py.
-   Rysunki (medale, sylwetka): rysunki.js. Dane: pamięć przeglądarki (localStorage) + automatyczne kopie;
-   eksport / import / synchronizacja plikiem. Trwający dungeon jest zapamiętany osobno (można go dokończyć po
-   zamknięciu aplikacji). */
+   Rysunki (medale, sylwetka): rysunki.js. Dane (v2.1): IndexedDB, osobno dla każdego profilu, z automatycznymi
+   kopiami; eksport / import plikiem, wymiana z komputerem (kod QR) i przekazanie profilu między telefonami
+   (animowany kod QR - fitrpg_przekaz.py, odczyt aparatem: BarcodeDetector albo jsqr.js). Trwający dungeon jest
+   zapamiętany osobno (można go dokończyć po zamknięciu aplikacji). */
 "use strict";
-const APP_VERSION = "2.0-mobile-20261129-3bff3f7d";            // podmieniane przez zbuduj_mobile.py
+const APP_VERSION = "2.1-beta-mobile-20261129-e3ad1529";            // podmieniane przez zbuduj_mobile.py
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
-const PY_FILES = ["fitrpg_core.py", "fitrpg_sync.py", "fitrpg_web.py"];
-const KEY = "fitrpg_dane", KEY_PEND = "fitrpg_serie", KEY_SYNC = "fitrpg_sync", KEY_BASE = "fitrpg_sync_baza", KEY_RUN = "fitrpg_dungeon";
+const PY_FILES = ["fitrpg_core.py", "fitrpg_sync.py", "fitrpg_qrkod.py", "fitrpg_przekaz.py", "fitrpg_web.py"];
+const KEY = "fitrpg_dane", KEY_PEND = "fitrpg_serie", KEY_SYNC = "fitrpg_sync", KEY_RUN = "fitrpg_dungeon";
 const KEY_LINK = "fitrpg_komputer", KEY_LINK_PEND = "fitrpg_komputer_wymiana";   // wymiana z komputerem (kod QR)
 const KEY_BACKUP = "fitrpg_kopia_pobrana", KEY_SNOOZE = "fitrpg_kopia_przypomnij";   // przypomnienie o kopii (v2.0)
-const BACKUP_DAYS = 7;
+const PROFILE_KEYS = [KEY_PEND, KEY_RUN, KEY_LINK, KEY_BACKUP, KEY_SNOOZE];        // v2.1: osobno dla każdego profilu
+const BACKUP_DAYS = 7, DAILY_COPIES = 5;
 const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const FORCE_NAV = localStorage.getItem("fitrpg_test_przekierowanie") === "1";    // test: zawsze przez przekierowanie
 
 let W = null;                                        // moduł fitrpg_web (Python)
 const S = { tab: "train", sub: null, ex: null, prefill: null, moreF: false,
             q: { text: "", partia: "", sprzet: "", gatunek: "", poziom: "", miejsce: "", obc: "", fav: false, done: false, sort: "" },
-            pending: JSON.parse(localStorage.getItem(KEY_PEND) || "{}"), filters: null, date: "", installEvt: null, T: null,
+            pending: {}, filters: null, date: "", installEvt: null, T: null, saving: null,
             hview: "cal", calMonth: "", calSel: "", dg: null, dq: { text: "", cat: "", tier: "", sort: "", fav: false },
             bq: { text: "", cat: "", only: false }, bodySel: null, shapes: null, timer: null };
 const $ = (s, el = document) => el.querySelector(s);
@@ -40,23 +42,135 @@ function toast(msg, ms = 2800) {
   const t = $("#toast"); t.textContent = msg; t.hidden = false;
   clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), ms);
 }
-function savePending() { localStorage.setItem(KEY_PEND, JSON.stringify(S.pending)); }
+function savePending() { localStorage.setItem(pk(KEY_PEND), JSON.stringify(S.pending)); }
 function every(ms, fn) { clearInterval(S.timer); S.timer = setInterval(fn, ms); }
+const nowIso = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 19); };
+const safeName = s => String(s || "profil").normalize("NFD").replace(/\p{Mn}/gu, "").replace(/ł/g, "l").replace(/Ł/g, "L").replace(/[^\w-]+/g, "_").slice(0, 30);
 
-/* ---------------- zapis danych w przeglądarce (+ kopie) ---------------- */
-function persist(json) {
-  try {
-    const prev = localStorage.getItem(KEY);
-    if (prev && prev !== json) localStorage.setItem("fitrpg_kopia_poprzednia", prev);
-    localStorage.setItem(KEY, json);
-    const k = "fitrpg_kopia_" + today();
-    if (!localStorage.getItem(k)) {
-      localStorage.setItem(k, json);
-      Object.keys(localStorage).filter(x => /^fitrpg_kopia_\d{4}-/.test(x)).sort().slice(0, -5).forEach(x => localStorage.removeItem(x));
-    }
-  } catch (e) {
-    toast("Brak miejsca w pamięci przeglądarki - pobierz kopię danych (Więcej → Dane).", 6000);
+/* ---------------- zapis danych: IndexedDB + profile (v2.1) ----------------
+   Baza "fitrpg", magazyn "kv": spis profili ("profile"), dane profilu ("dane:<id>"), poprzednia wersja danych
+   ("poprz:<id>"), kopie dzienne ("kopia:<id>:<data>", 5 ostatnich), znane stany do przekazania ("znane:<id>").
+   Małe ustawienia profilu (serie w toku, trwający dungeon, wymiana z komputerem, przypomnienie o kopii) - w
+   localStorage z dopiskiem ":<id>". Dane przechodzą przez JavaScript tylko jako tekst (bez zamiany 80.0 na 80).
+   Bez IndexedDB (rzadkie przeglądarki) - to samo w localStorage. */
+const DB = { db: null, ls: false };
+const P = { active: "", list: [], copies: {}, last: {} };   // spis profili, daty kopii dziennych, ostatnio zapisane dane
+const bc = "BroadcastChannel" in window ? new BroadcastChannel("fitrpg") : null;   // zmiany w innej karcie
+const pk = k => k + ":" + P.active;
+const activeProfile = () => P.list.find(p => p.id === P.active) || P.list[0];
+function newId() { const a = new Uint8Array(6); crypto.getRandomValues(a); return [...a].map(x => x.toString(16).padStart(2, "0")).join(""); }
+function idbOpen() {
+  return new Promise((ok, err) => {
+    if (!("indexedDB" in window)) return err(new Error("brak IndexedDB"));
+    const r = indexedDB.open("fitrpg", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("kv");
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => err(r.error);
+    r.onblocked = () => err(new Error("baza zablokowana"));
+  });
+}
+async function kvInit() { try { DB.db = await idbOpen(); } catch (e) { console.warn("IndexedDB:", e); DB.ls = true; } }
+function kvGet(k) {
+  if (DB.ls) return Promise.resolve(localStorage.getItem("fitrpg_kv:" + k));
+  return new Promise((ok, err) => { const r = DB.db.transaction("kv").objectStore("kv").get(k); r.onsuccess = () => ok(r.result ?? null); r.onerror = () => err(r.error); });
+}
+function kvKeys(prefix) {
+  if (DB.ls) return Promise.resolve(Object.keys(localStorage).filter(x => x.startsWith("fitrpg_kv:" + prefix)).map(x => x.slice(10)));
+  return new Promise((ok, err) => { const r = DB.db.transaction("kv").objectStore("kv").getAllKeys(IDBKeyRange.bound(prefix, prefix + "￿")); r.onsuccess = () => ok(r.result); r.onerror = () => err(r.error); });
+}
+function kvWrite(puts, dels = []) {                  // jedna transakcja: zapisuje się wszystko albo nic
+  if (DB.ls) {
+    try { dels.forEach(k => localStorage.removeItem("fitrpg_kv:" + k)); Object.entries(puts).forEach(([k, v]) => localStorage.setItem("fitrpg_kv:" + k, v)); return Promise.resolve(); }
+    catch (e) { return Promise.reject(e); }
   }
+  return new Promise((ok, err) => {
+    const tx = DB.db.transaction("kv", "readwrite"), st = tx.objectStore("kv");
+    dels.forEach(k => st.delete(k));
+    Object.entries(puts).forEach(([k, v]) => st.put(v, k));
+    tx.oncomplete = () => ok(); tx.onerror = () => err(tx.error); tx.onabort = () => err(tx.error || new Error("przerwany zapis"));
+  });
+}
+function persist(json) {                             // wywoływane z Pythona po każdej zmianie danych aktywnego profilu
+  const id = P.active, prev = P.last[id], d = today(), puts = { ["dane:" + id]: json }, dels = [];
+  if (prev && prev !== json) puts["poprz:" + id] = prev;
+  const cs = (P.copies[id] = P.copies[id] || []);
+  if (!cs.includes(d)) { puts[`kopia:${id}:${d}`] = json; cs.push(d); cs.sort(); while (cs.length > DAILY_COPIES) dels.push(`kopia:${id}:${cs.shift()}`); }
+  P.last[id] = json;
+  S.saving = kvWrite(puts, dels).then(() => { if (bc) bc.postMessage({ t: "dane", id }); })
+    .catch(e => { console.error(e); toast("Nie udało się zapisać danych w pamięci telefonu - pobierz kopię (Więcej → Dane i kopie).", 7000); });
+}
+function saveReg() {
+  return kvWrite({ profile: JSON.stringify({ v: 1, active: P.active, list: P.list }) }).then(() => { if (bc) bc.postMessage({ t: "profile" }); });
+}
+async function loadProfiles() {
+  await kvInit();
+  let reg = null;
+  try { reg = JSON.parse((await kvGet("profile")) || "null"); } catch (e) { reg = null; }
+  if (!reg || !Array.isArray(reg.list) || !reg.list.length) reg = await migrateLegacy();
+  P.list = reg.list;
+  P.active = reg.list.some(p => p.id === reg.active) ? reg.active : reg.list[0].id;
+  for (const p of P.list) P.copies[p.id] = (await kvKeys(`kopia:${p.id}:`)).map(k => k.split(":")[2]).sort();
+  const json = (await kvGet("dane:" + P.active)) || "";
+  P.last[P.active] = json || null;
+  S.pending = JSON.parse(localStorage.getItem(pk(KEY_PEND)) || "{}");
+  return json;
+}
+/* Pierwsze uruchomienie v2.1: dane z v2.0 (localStorage) stają się pierwszym profilem. Najpierw zapis w nowym
+   miejscu (jedna transakcja), dopiero potem sprzątanie: stare kopie dzienne są usuwane (zwalniają miejsce), a same
+   dane zostają jako kopia bezpieczeństwa pod nazwą fitrpg_dane_przed_v2.1. */
+async function migrateLegacy() {
+  const id = newId(), puts = {}, legacy = localStorage.getItem(KEY) || "";
+  if (legacy) puts["dane:" + id] = legacy;
+  const prev = localStorage.getItem("fitrpg_kopia_poprzednia");
+  if (prev) puts["poprz:" + id] = prev;
+  Object.keys(localStorage).filter(x => /^fitrpg_kopia_\d{4}-\d\d-\d\d$/.test(x)).forEach(x => (puts[`kopia:${id}:${x.slice(13)}`] = localStorage.getItem(x)));
+  const reg = { v: 1, active: id, list: [{ id, name: "Mój profil", links: [], created: today() }] };
+  puts.profile = JSON.stringify(reg);
+  await kvWrite(puts);
+  PROFILE_KEYS.forEach(k => { const v = localStorage.getItem(k); if (v !== null) { localStorage.setItem(k + ":" + id, v); localStorage.removeItem(k); } });
+  Object.keys(localStorage).filter(x => /^fitrpg_kopia_(\d{4}-\d\d-\d\d|poprzednia)$/.test(x)).forEach(x => localStorage.removeItem(x));
+  localStorage.removeItem("fitrpg_sync_baza");                  // dawna synchronizacja plikiem (nieużywana)
+  if (legacy) {
+    try { if (!DB.ls) localStorage.setItem("fitrpg_dane_przed_v2.1", legacy); localStorage.removeItem(KEY); } catch (e) { /* zostaje pod starą nazwą */ }
+  }
+  return reg;
+}
+async function switchProfile(id) {
+  if (!P.list.some(p => p.id === id)) return;
+  if (id !== P.active) {
+    await S.saving;                                // zapis bieżącego profilu skończony
+    const json = (await kvGet("dane:" + id)) || "";
+    P.active = id;
+    await saveReg();
+    P.last[id] = json || null;
+    S.pending = JSON.parse(localStorage.getItem(pk(KEY_PEND)) || "{}");
+    Object.assign(S, { link: null, ex: null, dg: null, calSel: "", calMonth: "", bodySel: null });
+    call("switch", json);
+  }
+  refreshHeader(); updateNavRun();
+}
+async function createProfile(name, dataJson = null, links = [], known = null) {
+  const id = newId(), puts = { ["dane:" + id]: dataJson || W.new_profile_data(name) };
+  if (known) puts["znane:" + id] = known;
+  P.list.push({ id, name: String(name || "Nowy profil").slice(0, 60), links: links.slice(-50), created: today(), n: 0, xp: 0, last: "" });
+  P.copies[id] = [];
+  await kvWrite(puts);
+  await saveReg();
+  return id;
+}
+async function deleteProfile(id) {
+  if (id === P.active) return;
+  const keys = [...(await kvKeys(`kopia:${id}:`)), "dane:" + id, "poprz:" + id, "znane:" + id];
+  P.list = P.list.filter(p => p.id !== id);
+  delete P.copies[id]; delete P.last[id];
+  await kvWrite({}, keys);
+  await saveReg();
+  PROFILE_KEYS.forEach(k => localStorage.removeItem(k + ":" + id));
+}
+function addLink(p, uid) {
+  if (!uid || uid === p.id || (p.links || []).includes(uid)) return false;
+  p.links = [...(p.links || []), uid].slice(-50);
+  return true;
 }
 
 /* ---------------- start ---------------- */
@@ -76,7 +190,8 @@ async function boot() {
     py.runPython("import sys\nif '/home/pyodide' not in sys.path: sys.path.insert(0, '/home/pyodide')");
     W = py.pyimport("fitrpg_web");
     msg("Wczytywanie Twoich danych…");
-    const r = JSON.parse(W.boot(localStorage.getItem(KEY) || "", persist));
+    const json = await loadProfiles();
+    const r = JSON.parse(W.boot(json, persist));
     S.filters = call("filters");
     S.T = S.filters.tiers;
     S.q.sort = S.filters.sorts[0];
@@ -85,14 +200,14 @@ async function boot() {
     ["#top", "#main", "#nav"].forEach(s => ($(s).hidden = false));
     refreshHeader();
     updateNavRun();
-    if (!r.configured) { S.tab = "more"; S.sub = "pc"; toast("Witaj! Przenieś dane z komputera (kod QR) albo uzupełnij profil (Więcej → Postać).", 6000); }
+    if (!r.configured) { S.tab = "more"; S.sub = "settings"; toast("Witaj! Przenieś dane z komputera albo z drugiego telefonu, albo uzupełnij profil (Więcej → Postać).", 6000); }
     else if (getRun()) { S.tab = "dungeons"; toast("Trwa dungeon - możesz go dokończyć.", 4000); }
     const after = await handleLinkHash();
     render();
     if (after) after();
     setInterval(tick, 30000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
-    window.addEventListener("storage", e => { if (e.key === KEY) location.reload(); });   // dane zmienione w innej karcie
+    if (bc) bc.onmessage = e => { if (e.data && (e.data.t === "profile" || e.data.id === P.active)) location.reload(); };   // zmiany w innej karcie
   } catch (e) {
     console.error(e);
     msg("Nie udało się uruchomić: " + (e.message || e));
@@ -117,10 +232,17 @@ function refreshHeader() {
   $("#hinfo").textContent = `${h.into} / ${h.need} XP · regularność ${h.reg} · seria ${h.streak} dni`;
   $("#htoday").textContent = "+" + h.today;
   $("#nq").textContent = h.quests;
+  const me = activeProfile();                       // spis profili: nazwa i podsumowanie aktywnego profilu
+  if (me && (me.name !== h.name || me.n !== h.entries || me.xp !== h.total || me.last !== h.last)) {
+    Object.assign(me, { name: h.name, n: h.entries, xp: h.total, last: h.last });
+    saveReg();
+  }
 }
 
 /* ---------------- nawigacja ---------------- */
+function openSub(sub) { S.tab = "more"; S.sub = sub; S.ex = null; S.dg = null; render(); window.scrollTo(0, 0); }
 document.addEventListener("click", e => {
+  if (e.target.closest("#gear")) return openSub("settings");
   const nb = e.target.closest("#nav button");
   if (nb) { S.tab = nb.dataset.tab; S.sub = null; if (S.tab !== "train") S.ex = null; if (S.tab !== "dungeons") S.dg = null; render(); window.scrollTo(0, 0); return; }
   if (e.target.closest("#top")) { S.tab = "more"; S.sub = "hero"; render(); window.scrollTo(0, 0); }
@@ -143,9 +265,9 @@ const EX_FILTERS = [["partia", "Partia: wszystkie"], ["sprzet", "Sprzęt: dowoln
 function backupDue() {
   const h = call("header");
   if (!h.configured || !h.first) return null;
-  const now = Date.now(), snooze = Date.parse(localStorage.getItem(KEY_SNOOZE) || "") || 0;
+  const now = Date.now(), snooze = Date.parse(localStorage.getItem(pk(KEY_SNOOZE)) || "") || 0;
   if (snooze > now) return null;
-  const marks = [linkMeta().last, localStorage.getItem(KEY_BACKUP)].map(x => Date.parse(x || "")).filter(x => x > 0);
+  const marks = [linkMeta().last, localStorage.getItem(pk(KEY_BACKUP))].map(x => Date.parse(x || "")).filter(x => x > 0);
   const last = marks.length ? Math.max(...marks) : null;
   const days = Math.floor((now - (last ?? Date.parse(h.first))) / 86400000);
   return days >= BACKUP_DAYS ? { days, never: last === null } : null;
@@ -163,7 +285,7 @@ function bindBackupCard() {
   const go = sub => { S.tab = "more"; S.sub = sub; render(); window.scrollTo(0, 0); };
   $("#bk_pc").onclick = () => go("pc");
   $("#bk_file").onclick = () => go("data");
-  $("#bk_later").onclick = () => { localStorage.setItem(KEY_SNOOZE, new Date(Date.now() + 3 * 86400000).toISOString()); $(".backup").remove(); };
+  $("#bk_later").onclick = () => { localStorage.setItem(pk(KEY_SNOOZE), new Date(Date.now() + 3 * 86400000).toISOString()); $(".backup").remove(); };
 }
 function renderList() {
   const F = S.filters, q = S.q;
@@ -394,8 +516,8 @@ function showCalDay() {
 }
 
 /* ---------------- DUNGEONY ---------------- */
-function getRun() { try { return JSON.parse(localStorage.getItem(KEY_RUN) || "null"); } catch (e) { return null; } }
-function setRun(o) { if (o) localStorage.setItem(KEY_RUN, JSON.stringify(o)); else localStorage.removeItem(KEY_RUN); updateNavRun(); }
+function getRun() { try { return JSON.parse(localStorage.getItem(pk(KEY_RUN)) || "null"); } catch (e) { return null; } }
+function setRun(o) { if (o) localStorage.setItem(pk(KEY_RUN), JSON.stringify(o)); else localStorage.removeItem(pk(KEY_RUN)); updateNavRun(); }
 function updateNavRun() { const i = $("#ndg"); if (i) i.textContent = getRun() ? "⏱" : ""; }
 function renderDungeons() { const R = getRun(); if (R) return renderRun(R); S.dg ? renderDgPreview() : renderDgList(); }
 const DG_KEYS = (ci) => ({ "Kategoria": x => [ci(x), x.base, x.tier], "Trudność ↑": x => [x.tier, ci(x), x.base], "Trudność ↓": x => [-x.tier, ci(x), x.base],
@@ -497,12 +619,18 @@ function finishRun(cleared) {
 /* ---------------- WIĘCEJ ---------------- */
 const MORE = [["POSTAĆ I POSTĘPY", [["hero", "👑", "Postać i profil"], ["body", "💪", "Mapa ciała (regeneracja)"], ["badges", "🛡️", "Odznaki"],
                                     ["stats", "⚡", "Statystyki"], ["records", "🏆", "Rekordy"]]],
-              ["DANE I APLIKACJA", [["pc", "📲", "Komputer (kod QR)"], ["data", "💾", "Dane i kopie"], ["about", "ℹ️", "O aplikacji i aktualizacje"]]]];
+              ["PROFILE I DANE", [["settings", "⚙️", "Ustawienia i profile"], ["pc", "📲", "Komputer (kod QR)"], ["data", "💾", "Dane i kopie"]]],
+              ["APLIKACJA", [["share", "📱", "Podziel się aplikacją"], ["about", "ℹ️", "O aplikacji i aktualizacje"]]]];
 function renderMore() {
-  if (S.sub) return ({ hero: renderHero, pc: renderPC, body: renderBody, records: renderRecords, badges: renderBadges, stats: renderStats, data: renderData, about: renderAbout })[S.sub]();
+  if (S.sub) return ({ hero: renderHero, pc: renderPC, body: renderBody, records: renderRecords, badges: renderBadges, stats: renderStats,
+                       data: renderData, about: renderAbout, settings: renderSettings })[S.sub]();
   main().innerHTML = MORE.map(([title, items]) => `<div class="dayhead"><span>${title}</span></div><div class="list menu">
     ${items.map(([k, ic, t]) => `<div class="item tap" data-sub="${k}"><span class="mic">${ic}</span><div class="nm">${t}</div><span class="muted">›</span></div>`).join("")}</div>`).join("");
-  main().onclick = e => { const it = e.target.closest("[data-sub]"); if (it) { S.sub = it.dataset.sub; render(); window.scrollTo(0, 0); } };
+  main().onclick = e => {
+    const it = e.target.closest("[data-sub]"); if (!it) return;
+    if (it.dataset.sub === "share") return shareApp();
+    S.sub = it.dataset.sub; render(); window.scrollTo(0, 0);
+  };
 }
 const backBtn = () => `<button class="ghost back" id="mback">‹ Więcej</button>`;
 function bindBack() { $("#mback").onclick = () => { S.sub = null; render(); }; main().onclick = null; }
@@ -692,37 +820,95 @@ async function saveFile(name, text) {
   return "download";
 }
 function renderData() {
-  const m = syncMeta();
+  const me = activeProfile();
   main().innerHTML = backBtn() + `
   <div class="card"><h3>KOPIA ZAPASOWA</h3>
-    <div class="muted small">Dane są zapisane w pamięci tej przeglądarki (z automatycznymi kopiami z ostatnich dni). Co jakiś czas pobierz kopię i zachowaj ją np. na Dysku Google.</div>
-    <div class="btns"><button id="exp">Pobierz kopię danych</button></div>
-    <div class="btns"><button id="imp">Wczytaj dane z pliku (zastąp wszystko)</button></div>
-    <div class="muted small">„Wczytaj” zastępuje dane na tym telefonie danymi z pliku kopii (np. <b>fitrpg_dane.json</b> z folderu programu na komputerze). Wygodniej i bez plików: <b>Więcej → Komputer (kod QR)</b>.</div>
+    <div class="muted small">Dane są zapisane w pamięci tej aplikacji, osobno dla każdego profilu, z automatycznymi kopiami z ostatnich ${DAILY_COPIES} dni. Co jakiś czas pobierz kopię i zachowaj ją poza telefonem, np. na Dysku Google.</div>
+    <div class="btns"><button id="exp">Kopia profilu „${esc(me.name)}”</button></div>
+    ${P.list.length > 1 ? `<div class="btns"><button id="expall">Kopia wszystkich profili (${P.list.length})</button></div>` : ""}
+    <div class="btns"><button id="imp">Wczytaj z pliku…</button></div>
+    <div class="muted small">„Wczytaj” rozpoznaje plik: kopię profilu (np. <b>fitrpg_dane.json</b> z folderu programu na komputerze - zastąpi aktywny profil albo zostanie nowym profilem), kopię wszystkich profili albo plik przekazanego profilu. Wygodniej i bez plików: <b>Więcej → Komputer (kod QR)</b> i <b>⚙️ Ustawienia → Przekaż profil</b>.</div>
   </div>
-  <div class="card"><h3>TO URZĄDZENIE</h3>
-    <div class="fields"><div><label>Nazwa telefonu (widoczna na komputerze)</label><input id="dname" value="${esc(m.name)}"></div></div>
-    <div class="muted small">Przenoszenie danych między telefonem a komputerem: Więcej → Komputer (kod QR).</div>
-  </div>`;
+  <div class="muted small" id="stor" style="padding:4px 6px"></div>`;
   bindBack();
-  $("#dname").onchange = e => { const mm = syncMeta(); mm.name = e.target.value.trim() || "Telefon"; setSyncMeta(mm); };
-  $("#exp").onclick = async () => {
-    const r = await saveFile("fitrpg_dane.json", W.export_data());
-    if (r !== "abort") { localStorage.setItem(KEY_BACKUP, new Date().toISOString().slice(0, 19)); toast("Kopia danych gotowa."); }
-  };
-  $("#imp").onclick = async () => {
-    if (getRun()) return toast("Najpierw zakończ trwający dungeon.", 4000);
-    const files = await pickFiles(false); if (!files.length) return;
-    const info = call("inspect_file", files[0].text);
-    if (!info.ok) return toast(info.error, 5000);
-    confirmSheet("Zastąpić dane na tym urządzeniu?", `Plik: ${files[0].name}\nWpisów: ${info.entries} · XP: ${info.total}\n\nObecne dane na tym urządzeniu zostaną zastąpione (kopia poprzednich zostaje w pamięci przeglądarki).`, "Zastąp dane", () => {
-      call("import_replace", files[0].text);
-      const mm = syncMeta();
-      if (info.kind === "snapshot") { mm.head = info.head; mm.rev = info.rev; localStorage.setItem(KEY_BASE, JSON.stringify(JSON.parse(files[0].text).data)); }
-      else { mm.head = null; mm.rev = 0; localStorage.removeItem(KEY_BASE); }
-      setSyncMeta(mm); S.pending = {}; savePending(); refreshHeader(); toast("Dane wczytane."); renderData();
-    });
-  };
+  storageInfo();
+  $("#exp").onclick = () => exportProfile();
+  if ($("#expall")) $("#expall").onclick = exportAll;
+  $("#imp").onclick = importFile;
+}
+function storageInfo() {
+  const el = $("#stor"); if (!el) return;
+  const kb = Math.round((P.last[P.active] || "").length / 1024);
+  const est = navigator.storage && navigator.storage.estimate ? navigator.storage.estimate() : Promise.resolve(null);
+  est.then(e => { el.textContent = `Profili: ${P.list.length} · dane aktywnego profilu: ${kb} KB` + (e ? ` · pamięć aplikacji: ${(e.usage / 1048576).toFixed(1)} MB z ${(e.quota / 1048576).toFixed(0)} MB` : "") + (DB.ls ? " · tryb zapasowy (bez IndexedDB)" : ""); });
+}
+async function exportProfile() {
+  await S.saving;
+  const me = activeProfile();
+  const r = await saveFile(P.list.length > 1 ? `fitrpg_dane_${safeName(me.name)}.json` : "fitrpg_dane.json", W.export_data());
+  if (r !== "abort") { localStorage.setItem(pk(KEY_BACKUP), nowIso()); toast("Kopia profilu gotowa."); }
+}
+async function exportAll() {                          // dane jako gotowy tekst z pamięci - bez przetwarzania w JavaScripcie
+  await S.saving;
+  const parts = [];
+  for (const p of P.list) {
+    const t = await kvGet("dane:" + p.id);
+    if (t) parts.push(`{"uid":${JSON.stringify(p.id)},"name":${JSON.stringify(p.name)},"links":${JSON.stringify(p.links || [])},"data":${t}}`);
+  }
+  const text = `{"format":"fitrpg-kopia-profili","v":1,"created":${JSON.stringify(nowIso())},"app":${JSON.stringify(APP_VERSION)},"profiles":[${parts.join(",")}]}`;
+  const r = await saveFile(`fitrpg_profile_${today()}.json`, text);
+  if (r !== "abort") { const t = nowIso(); P.list.forEach(p => localStorage.setItem(KEY_BACKUP + ":" + p.id, t)); toast("Kopia wszystkich profili gotowa."); }
+}
+async function importFile() {
+  if (getRun()) return toast("Najpierw zakończ trwający dungeon.", 4000);
+  const files = await pickFiles(false); if (!files.length) return;
+  const f = files[0], info = call("inspect_file", f.text);
+  if (!info.ok) return toast(info.error, 5000);
+  if (info.kind === "profil") { const r = call("px_load", f.text, true); return r.ok ? pxDecide(r) : infoSheet("Plik profilu", r.error); }
+  if (info.kind === "kopia_profili") return restoreSheet(f, info);
+  const me = activeProfile();
+  sheet(`<h2>Wczytać kopię?</h2><pre class="txt small">Plik: ${esc(f.name)}\nProfil: ${esc(info.name || "?")} · wpisów: ${info.entries} · XP: ${info.total}</pre>
+    <div class="btns"><button class="primary" id="i1">Dodaj jako nowy profil</button></div>
+    <div class="btns"><button class="danger" id="i2">Zastąp profil „${esc(me.name)}”</button><button id="i0">Anuluj</button></div>
+    <div class="muted small">Przy zastąpieniu poprzednie dane profilu zostają w kopii automatycznej.</div>`, s => {
+    $("#i0", s).onclick = closeSheet;
+    $("#i1", s).onclick = async () => {
+      closeSheet();
+      const id = await createProfile(info.name || "Profil z kopii", W.file_data(f.text));
+      await switchProfile(id); openSub("settings"); toast(`Dodano profil „${activeProfile().name}”.`, 4000);
+    };
+    $("#i2", s).onclick = () => {
+      closeSheet();
+      call("import_replace", f.text);
+      S.pending = {}; savePending(); refreshHeader(); toast("Dane wczytane."); render();
+    };
+  });
+}
+function restoreSheet(f, info) {
+  const have = new Set(P.list.map(p => p.id));
+  sheet(`<h2>Przywrócić profile z kopii?</h2><pre class="txt small">Plik: ${esc(f.name)}${info.created ? "\nUtworzono: " + esc(info.created.replace("T", " ")) : ""}\n\n${info.profiles.map(p => `• ${p.name}: wpisów ${p.entries}, XP ${p.total}${have.has(p.uid) ? "  (zastąpi profil na tym telefonie)" : "  (nowy)"}`).join("\n")}</pre>
+    <div class="muted small">Profile, które już są na tym telefonie, dostaną dane z kopii (poprzednie zostają w kopii automatycznej). Pozostałe zostaną dodane.</div>
+    <div class="btns"><button id="r0">Anuluj</button><button class="primary" id="r1">Przywróć</button></div>`, s => {
+    $("#r0", s).onclick = closeSheet;
+    $("#r1", s).onclick = async () => {
+      closeSheet();
+      await S.saving;
+      for (const p of call("backup_split", f.text)) {
+        const ex = P.list.find(x => x.id === p.uid);
+        if (ex) {
+          if (p.uid === P.active) { call("switch", p.data); continue; }          // zapis przez persist()
+          await kvWrite({ ["dane:" + p.uid]: p.data });
+          for (const l of p.links) addLink(ex, l);
+        } else {
+          const id = /^[0-9a-f]{12}$/.test(p.uid) ? p.uid : newId();
+          await kvWrite({ ["dane:" + id]: p.data });
+          P.list.push({ id, name: p.name, links: p.links, created: today() }); P.copies[id] = [];
+        }
+      }
+      await saveReg(); S.pending = {}; savePending(); refreshHeader(); render();
+      toast("Profile przywrócone z kopii.", 4000);
+    };
+  });
 }
 
 /* ---------------- KOMPUTER (KOD QR) ----------------
@@ -730,8 +916,8 @@ function renderData() {
    komputer odpowiada wynikiem (połączone / swoje / telefonu) - po wymianie oba urządzenia mają te same dane.
    Najpierw bezpośrednio (fetch); gdy przeglądarka nie pozwala aplikacji z https łączyć się z http w sieci domowej -
    przez stronę komputera: dane w części adresu po "#" (nie są wysyłane w sieci jako adres), powrót z wynikiem. */
-function linkMeta() { try { return JSON.parse(localStorage.getItem(KEY_LINK) || "{}") || {}; } catch (e) { return {}; } }
-function setLinkMeta(m) { localStorage.setItem(KEY_LINK, JSON.stringify(m)); }
+function linkMeta() { try { return JSON.parse(localStorage.getItem(pk(KEY_LINK)) || "{}") || {}; } catch (e) { return {}; } }
+function setLinkMeta(m) { localStorage.setItem(pk(KEY_LINK), JSON.stringify(m)); }
 function parseLink(t) { const m = String(t || "").match(/polacz=([0-9.]+):(\d{2,5}):(\d{6})/); return m ? { addr: `${m[1]}:${m[2]}`, code: m[3] } : null; }
 async function gzB64(text) {
   const st = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"));
@@ -752,15 +938,17 @@ async function handleLinkHash() {
   if (h.get("polacz")) { S.link = parseLink("polacz=" + h.get("polacz")); return null; }
   const p = JSON.parse(localStorage.getItem(KEY_LINK_PEND) || "null");
   localStorage.removeItem(KEY_LINK_PEND);
-  if (p) S.link = { addr: p.addr, code: p.code };
+  if (p && p.pid && p.pid !== P.active) await switchProfile(p.pid);     // wymiana dotyczyła tego profilu
+  if (p) { S.link = { addr: p.addr, code: p.code }; S.linkConfirm = !!p.confirm; }
   try { const text = await unB64gz(h.get("fitrpg_wynik")); return () => applyLink(call("link_result", text)); }
   catch (e) { return () => infoSheet("Komputer", "Nie udało się odczytać odpowiedzi komputera. Spróbuj ponownie."); }
 }
 function renderPC() {
-  const lm = linkMeta(), L = S.link;
-  const canScan = "BarcodeDetector" in window && !!navigator.mediaDevices && window.isSecureContext;
+  const lm = linkMeta(), L = S.link, me = activeProfile();
+  const canScan = canCamera();
   main().innerHTML = backBtn() + `<div class="card"><h3>POŁĄCZENIE Z KOMPUTEREM</h3>
     <div class="muted small">Na komputerze otwórz FitRPG → zakładka <b>Telefon</b> → <b>Pokaż kod QR</b>. Telefon i komputer muszą być w tej samej sieci Wi-Fi - dane nie wychodzą poza Twoją sieć domową.</div>
+    <div class="small" style="margin-top:6px">Profil: <b>${esc(me.name)}</b> - wymiana dotyczy tylko tego profilu.${P.list.length > 1 ? " Na komputerze wybierz profil tej samej osoby (zakładka Ustawienia)." : ""}</div>
     ${canScan ? `<div class="btns"><button class="primary" id="lscan">📷 Skanuj kod QR</button></div>`
       : `<div class="muted small" style="margin-top:8px">Zeskanuj kod zwykłym aparatem telefonu albo wpisz adres i kod widoczne pod kodem QR. (Skaner w aplikacji działa w zainstalowanej aplikacji.)</div>`}
     <div class="fields" style="margin-top:10px"><div><label for="laddr">Adres komputera</label><input id="laddr" inputmode="url" autocomplete="off" placeholder="np. 192.168.0.200:8766" value="${esc(L ? L.addr : lm.addr || "")}"></div>
@@ -785,38 +973,81 @@ function renderPC() {
   main().onclick = e => {
     const b = e.target.closest("[data-lm]"); if (!b) return;
     const mode = b.dataset.lm;
+    S.linkConfirm = false;
     if (mode === "sync") return linkExchange("sync");
     confirmSheet(mode === "push" ? "Telefon → komputer" : "Komputer → telefon",
-      mode === "push" ? "Dane na komputerze zostaną zastąpione danymi z tego telefonu.\n(Komputer zachowa kopię poprzednich danych w pliku fitrpg_dane.przed_telefonem.bak.)"
-        : "Dane na tym telefonie zostaną zastąpione danymi z komputera.\n(Poprzednie dane zostają w kopii w pamięci aplikacji.)",
+      mode === "push" ? `Dane aktywnego profilu na komputerze zostaną zastąpione danymi profilu „${me.name}” z tego telefonu.\n(Komputer zachowa kopię poprzednich danych w pliku fitrpg_dane.przed_telefonem.bak.)`
+        : `Dane profilu „${me.name}” na tym telefonie zostaną zastąpione danymi aktywnego profilu z komputera.\n(Poprzednie dane zostają w kopii w pamięci aplikacji.)`,
       "Zastąp dane", () => linkExchange(mode));
   };
 }
-async function scanQR() {
-  let stream, iv;
-  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }); }
-  catch (e) { return toast("Brak dostępu do aparatu - wpisz adres i kod ręcznie.", 4000); }
-  const det = new BarcodeDetector({ formats: ["qr_code"] });
-  sheet(`<h2>Skanuj kod z komputera</h2><video id="cam" playsinline muted style="width:100%;border-radius:12px;background:#000"></video>
-    <div class="muted small" style="margin-top:6px">Skieruj aparat na kod QR w zakładce Telefon programu na komputerze.</div>
+function scanQR() {
+  openScanner("Skanuj kod z komputera", "Skieruj aparat na kod QR w zakładce Telefon programu na komputerze.", t => {
+    const L = parseLink(t); if (!L) return false;
+    closeSheet(); S.link = L; if (navigator.vibrate) navigator.vibrate(60); renderPC(); return true;
+  });
+}
+
+/* ---------------- aparat: odczyt kodów QR (v2.1) ----------------
+   BarcodeDetector (Android / Chrome) albo dołączony jsQR (iPhone i przeglądarki bez BarcodeDetector) - bez internetu. */
+let jsqrLoading = null;
+const canCamera = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && window.isSecureContext;
+function loadJsQR() {
+  if (window.jsQR) return Promise.resolve();
+  return jsqrLoading || (jsqrLoading = new Promise((ok, err) => {
+    const s = document.createElement("script"); s.src = "jsqr.js";
+    s.onload = ok; s.onerror = () => { jsqrLoading = null; err(new Error("brak pliku skanera")); };
+    document.head.appendChild(s);
+  }));
+}
+async function makeDetector(video) {
+  if ("BarcodeDetector" in window) {
+    try {
+      const f = await BarcodeDetector.getSupportedFormats();
+      if (f.includes("qr_code")) { const det = new BarcodeDetector({ formats: ["qr_code"] }); return async () => (await det.detect(video)).map(c => c.rawValue); }
+    } catch (e) { /* jsQR */ }
+  }
+  await loadJsQR();
+  const cv = document.createElement("canvas"), cx = cv.getContext("2d", { willReadFrequently: true });
+  return async () => {
+    const w = video.videoWidth, h = video.videoHeight; if (!w || !h) return [];
+    const side = Math.min(w, h), n = Math.round(side * Math.min(1, 800 / side));      // środkowy kwadrat kadru
+    cv.width = cv.height = n;
+    cx.drawImage(video, (w - side) / 2, (h - side) / 2, side, side, 0, 0, n, n);
+    const r = jsQR(cx.getImageData(0, 0, n, n).data, n, n, { inversionAttempts: "dontInvert" });
+    return r ? [r.data] : [];
+  };
+}
+async function wakeLock() { try { return navigator.wakeLock ? await navigator.wakeLock.request("screen") : null; } catch (e) { return null; } }
+/* Okno aparatu. onCode(tekst) zwraca true, gdy skanowanie się skończyło (zamyka okno samo). */
+async function openScanner(title, hint, onCode, extra = "") {
+  if (!canCamera()) return toast("Aparat działa w aplikacji otwartej z adresu https (zainstalowanej).", 5000);
+  let stream, stop = false;
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }); }
+  catch (e) { return toast("Brak dostępu do aparatu - zezwól aplikacji na używanie aparatu.", 5000); }
+  sheet(`<h2>${esc(title)}</h2><video id="cam" playsinline muted style="width:100%;border-radius:12px;background:#000"></video>
+    <div class="muted small" style="margin-top:6px">${hint}</div>${extra}
     <div class="btns"><button id="cx">Anuluj</button></div>`);
-  S.onClose = () => { clearInterval(iv); stream.getTracks().forEach(t => t.stop()); };
+  const lock = await wakeLock();
+  S.onClose = () => { stop = true; stream.getTracks().forEach(t => t.stop()); if (lock) lock.release().catch(() => {}); };
   const v = $("#cam"); v.srcObject = stream; await v.play().catch(() => {});
   $("#cx").onclick = closeSheet;
-  iv = setInterval(async () => {
-    try {
-      const codes = await det.detect(v);
-      const L = codes.map(c => parseLink(c.rawValue)).find(Boolean);
-      if (L) { closeSheet(); S.link = L; if (navigator.vibrate) navigator.vibrate(60); renderPC(); }
-    } catch (e) { /* kolejna klatka */ }
-  }, 300);
+  let detect;
+  try { detect = await makeDetector(v); } catch (e) { closeSheet(); return toast("Nie udało się uruchomić skanera: " + e.message, 5000); }
+  const loop = async () => {
+    if (stop) return;
+    try { for (const t of await detect()) if (onCode(t)) { stop = true; break; } } catch (e) { /* kolejna klatka */ }
+    if (!stop) setTimeout(loop, 80);
+  };
+  loop();
 }
 async function linkExchange(mode, first = false) {
   const L = S.link; if (!L) return;
   if (getRun()) return toast("Najpierw zakończ trwający dungeon.", 4000);
-  const lm = linkMeta(), sm = syncMeta(), ret = location.origin + location.pathname;
+  const lm = linkMeta(), sm = syncMeta(), ret = location.origin + location.pathname, me = activeProfile();
   const body = W.link_body(JSON.stringify({ k: L.code, mode, base: lm.base || "", device: sm.device, name: sm.name,
-                                            app_url: ret, first_merge: first }));   // tekst JSON z Pythona
+                                            app_url: ret, first_merge: first, puid: me.id, plinks: me.links || [],
+                                            pname: me.name, confirm_profile: !!S.linkConfirm }));   // tekst JSON z Pythona
   sheet(`<h2>Łączenie z komputerem…</h2><p class="muted">${esc(L.addr)}</p>`);
   let text = null;
   if (!FORCE_NAV) {
@@ -830,7 +1061,8 @@ async function linkExchange(mode, first = false) {
   }
   if (text) return applyLink(call("link_result", text));
   // przez stronę komputera (aplikacja z https nie może wysłać danych bezpośrednio na adres http w sieci domowej)
-  localStorage.setItem(KEY_LINK_PEND, JSON.stringify({ mode, addr: L.addr, code: L.code, at: Date.now() }));
+  localStorage.setItem(KEY_LINK_PEND, JSON.stringify({ mode, addr: L.addr, code: L.code, at: Date.now(), pid: P.active, confirm: !!S.linkConfirm }));
+  await S.saving;
   const d = await gzB64(body);
   sheet(`<h2>Przechodzę na stronę komputera…</h2><p class="muted small">Po wymianie aplikacja wróci tu sama. Jeśli strona się nie otworzy, sprawdź, czy telefon jest w tej samej sieci Wi-Fi i czy kod QR jest nadal widoczny na komputerze.</p>`);
   setTimeout(() => { location.href = `http://${L.addr}/#k=${L.code}&ret=${encodeURIComponent(ret)}&d=${d}`; }, 500);
@@ -838,24 +1070,27 @@ async function linkExchange(mode, first = false) {
 function applyLink(r) {
   closeSheet();
   if (r.need_choice) {
-    const me = call("header");
-    return sheet(`<h2>Pierwsze połączenie</h2><pre class="txt small">${esc(r.error)}</pre>
-      <div class="small" style="margin:8px 0">Komputer „${esc(r.pc)}”: wpisów ${r.pc_entries}, XP ${r.pc_total}<br>Ten telefon: XP ${me.total}</div>
+    const h = call("header"), me = activeProfile();
+    const go = (mode, first) => { S.linkConfirm = S.linkConfirm || !!r.profile_mismatch; linkExchange(mode, first); };
+    return sheet(`<h2>${r.profile_mismatch ? "Inny profil na komputerze?" : "Pierwsze połączenie"}</h2><pre class="txt small">${esc(r.error)}</pre>
+      <div class="small" style="margin:8px 0">Komputer „${esc(r.pc)}”${r.pc_profile ? `, profil „${esc(r.pc_profile)}”` : ""}: wpisów ${r.pc_entries}, XP ${r.pc_total}<br>Ten telefon, profil „${esc(me.name)}”: wpisów ${h.entries}, XP ${h.total}</div>
       <div class="btns"><button class="primary" id="c1">Połącz dane z obu</button></div>
       <div class="btns"><button id="c2">Telefon → komputer</button><button id="c3">Komputer → telefon</button></div>
       <div class="btns"><button id="c0">Anuluj</button></div>`, s => {
-        $("#c0", s).onclick = closeSheet;
-        $("#c1", s).onclick = () => linkExchange("sync", true);
-        $("#c2", s).onclick = () => linkExchange("push");
-        $("#c3", s).onclick = () => linkExchange("pull");
+        $("#c0", s).onclick = () => { S.linkConfirm = false; closeSheet(); };
+        $("#c1", s).onclick = () => go("sync", true);
+        $("#c2", s).onclick = () => go("push");
+        $("#c3", s).onclick = () => go("pull");
       });
   }
+  S.linkConfirm = false;
   if (!r.ok) return infoSheet("Połączenie z komputerem", r.error || "Nie udało się połączyć z komputerem.");
-  const lm = linkMeta();                              // dane już na telefonie (link_result) - zapamiętaj wspólną bazę
-  Object.assign(lm, { base: r.digest, last: new Date().toISOString().slice(0, 19), pc: r.pc, addr: S.link ? S.link.addr : lm.addr });
+  const lm = linkMeta(), me = activeProfile();      // dane już na telefonie (link_result) - zapamiętaj wspólną bazę
+  Object.assign(lm, { base: r.digest, last: nowIso(), pc: r.pc, pc_profile: r.pc_profile || "", addr: S.link ? S.link.addr : lm.addr });
   setLinkMeta(lm);
+  if (r.pc_puid && addLink(me, r.pc_puid)) saveReg();
   refreshHeader(); render();
-  infoSheet("Gotowe ✔", `${r.summary}\n\nNa telefonie i komputerze są teraz te same dane: wpisów ${r.entries}, XP ${r.total}.`);
+  infoSheet("Gotowe ✔", `${r.summary}\n\nNa telefonie (profil „${me.name}”) i komputerze${r.pc_profile ? ` (profil „${r.pc_profile}”)` : ""} są teraz te same dane: wpisów ${r.entries}, XP ${r.total}.`);
 }
 function renderAbout() {
   main().innerHTML = backBtn() + `<div class="card"><h3>FITRPG v${esc(call("header").version).toUpperCase()}</h3>
@@ -864,13 +1099,263 @@ function renderAbout() {
     <div class="btns"><button id="upd">Sprawdź aktualizację</button></div>
     ${S.installEvt ? `<div class="btns"><button class="primary" id="inst">Zainstaluj aplikację</button></div>` : ""}
     <div class="small" style="margin-top:10px"><b>Instalacja na telefonie</b></div>
-    <div class="muted small" style="${IS_IOS ? "color:var(--text)" : ""}">📱 <b>iPhone:</b> otwórz adres aplikacji w Safari → przycisk <b>Udostępnij</b> (kwadrat ze strzałką) → <b>„Do ekranu początkowego”</b> → Dodaj. Na iPhonie dane przenoś z komputerem, wpisując ręcznie adres i kod spod kodu QR (nie skanuj go aparatem - otworzyłby Safari zamiast aplikacji).</div>
+    <div class="muted small" style="${IS_IOS ? "color:var(--text)" : ""}">📱 <b>iPhone:</b> otwórz adres aplikacji w Safari → przycisk <b>Udostępnij</b> (kwadrat ze strzałką) → <b>„Do ekranu początkowego”</b> → Dodaj. Kody QR (komputer, drugi telefon) skanuj przyciskiem <b>Skanuj</b> w aplikacji - zwykły aparat otworzyłby Safari zamiast aplikacji.</div>
     <div class="muted small" style="margin-top:4px;${IS_IOS ? "" : "color:var(--text)"}">🤖 <b>Android:</b> Chrome → menu <b>⋮</b> → <b>„Zainstaluj aplikację”</b> (albo „Dodaj do ekranu głównego”).</div>
+    <div class="muted small" style="margin-top:8px">Odczyt kodów QR na iPhonie: jsQR (licencja Apache 2.0, plik jsqr_LICENSE.txt).</div>
     <div class="muted small" id="stor" style="margin-top:8px"></div></div>`;
   bindBack();
   $("#upd").onclick = async () => { const r = await navigator.serviceWorker?.getRegistration(); if (r) { await r.update(); toast(r.installing || r.waiting ? "Pobieranie nowej wersji…" : "Masz najnowszą wersję."); } else toast("Aktualizacje działają po zainstalowaniu ze strony (https)."); };
   if ($("#inst")) $("#inst").onclick = async () => { S.installEvt.prompt(); S.installEvt = null; };
-  if (navigator.storage && navigator.storage.estimate) navigator.storage.estimate().then(e => ($("#stor").textContent = `Pamięć: ${(e.usage / 1048576).toFixed(1)} MB z ${(e.quota / 1048576).toFixed(0)} MB · dane: ${((localStorage.getItem(KEY) || "").length / 1024).toFixed(0)} KB`));
+  storageInfo();
+}
+
+/* ---------------- USTAWIENIA I PROFILE (v2.1) ----------------
+   Profile są niezależne (np. podopieczni trenera personalnego): każdy ma własne dane, kopie, serie w toku, dungeon
+   i wymianę z komputerem. Przekazanie i wymiana z komputerem dotyczą zawsze tylko AKTYWNEGO profilu. */
+const profStats = p => `${p.n ?? "?"} wpisów · ${p.xp ?? 0} XP${p.last ? " · ostatni trening " + p.last : ""}`;
+function renderSettings() {
+  const me = activeProfile();
+  main().innerHTML = backBtn() + `<div class="card"><h3>PROFILE</h3>
+    <div class="muted small">Każdy profil to osobna postać z własnymi treningami, XP, zadaniami i odznakami - np. podopieczni trenera personalnego. Dotknij profilu, aby go przełączyć albo zmienić nazwę.</div></div>
+    <div class="list">${P.list.map(p => `<div class="item tap" data-pid="${p.id}"><span class="mic ${p.id === me.id ? "gold" : "muted"}">${p.id === me.id ? "●" : "○"}</span>
+      <div class="nm"><b>${esc(p.name)}${p.id === me.id ? ` <span class="pill on">aktywny</span>` : ""}</b><span class="muted small">${profStats(p)}</span></div><span class="muted">›</span></div>`).join("")}</div>
+    <div class="btns" style="margin:8px 0 12px"><button id="pnew">＋ Nowy profil</button></div>
+    <div class="card"><h3>PRZEKAZANIE PROFILU (TELEFON ↔ TELEFON)</h3>
+      <div class="muted small">Przenosi dane <b>tylko aktywnego profilu</b> („${esc(me.name)}”) na drugi telefon albo z niego - np. po treningu prowadzonym przez trenera. Kody QR działają bez internetu, a dane nie wychodzą poza oba telefony. Za pierwszym razem przechodzą całe dane, potem tylko zmiany.</div>
+      <div class="btns"><button class="primary" id="pxs">📤 Wyślij</button><button class="primary" id="pxr">📥 Odbierz</button></div>
+      <div class="btns"><button id="pxfs">📄 Wyślij plik</button><button id="pxfl">📂 Wczytaj plik</button></div>
+      <div class="muted small">Plik przydaje się przy dużej ilości danych albo gdy aparat nie łapie kodów (Udostępnij → np. AirDrop, Quick Share, komunikator).</div></div>
+    <div class="card"><h3>PODZIEL SIĘ APLIKACJĄ</h3>
+      <div class="muted small">Kod QR z adresem aplikacji - inna osoba zeskanuje go aparatem i zainstaluje FitRPG u siebie. Twoje dane zostają na tym telefonie.</div>
+      <div class="btns"><button id="shr">📱 Pokaż kod QR aplikacji</button></div></div>
+    <div class="card"><h3>TO URZĄDZENIE</h3>
+      <div class="fields"><div><label for="dname">Nazwa telefonu (widoczna na komputerze i drugim telefonie)</label><input id="dname" value="${esc(syncMeta().name)}"></div></div></div>
+    <div class="list menu"><div class="item tap" data-go="data"><span class="mic">💾</span><div class="nm">Dane i kopie</div><span class="muted">›</span></div>
+      <div class="item tap" data-go="pc"><span class="mic">📲</span><div class="nm">Komputer (kod QR)</div><span class="muted">›</span></div></div>`;
+  bindBack();
+  $("#dname").onchange = e => { const mm = syncMeta(); mm.name = e.target.value.trim().slice(0, 40) || "Telefon"; setSyncMeta(mm); };
+  $("#pnew").onclick = newProfileSheet;
+  $("#pxs").onclick = () => pxSend(false);
+  $("#pxr").onclick = pxReceive;
+  $("#pxfs").onclick = pxFileSend;
+  $("#pxfl").onclick = importFile;
+  $("#shr").onclick = shareApp;
+  main().onclick = e => {
+    const p = e.target.closest("[data-pid]"); if (p) return profileSheet(P.list.find(x => x.id === p.dataset.pid));
+    const g = e.target.closest("[data-go]"); if (g) openSub(g.dataset.go);
+  };
+}
+function newProfileSheet() {
+  sheet(`<h2>Nowy profil</h2><div class="muted small">Np. imię podopiecznego. Nowy profil zaczyna od zera - po utworzeniu uzupełnij dane bohatera (płeć, wiek, wzrost, waga): XP jest liczone względem możliwości.</div>
+    <div class="fields"><div style="grid-column:1/-1"><label for="pnm">Nazwa profilu</label><input id="pnm" maxlength="60" autocomplete="off"></div></div>
+    <div class="btns"><button id="n0">Anuluj</button><button class="primary" id="n1">Utwórz i przełącz</button></div>`, s => {
+    $("#pnm", s).focus();
+    $("#n0", s).onclick = closeSheet;
+    $("#n1", s).onclick = async () => {
+      const name = $("#pnm", s).value.trim();
+      if (!name) return toast("Wpisz nazwę profilu.");
+      closeSheet();
+      const id = await createProfile(name);
+      await switchProfile(id);
+      openSub("hero");
+      toast(`Profil „${name}” utworzony - uzupełnij dane bohatera.`, 4500);
+    };
+  });
+}
+function profileSheet(p) {
+  if (!p) return;
+  const act = p.id === P.active;
+  sheet(`<h2>${esc(p.name)}</h2><div class="muted small">${profStats(p)}${act ? " · aktywny profil" : ""}</div>
+    ${act ? `<div class="fields"><div style="grid-column:1/-1"><label for="pren">Nazwa profilu (imię bohatera)</label><input id="pren" maxlength="60" value="${esc(p.name)}"></div></div>
+             <div class="btns"><button class="primary" id="psave">Zapisz nazwę</button></div>
+             <div class="muted small">Aktywnego profilu nie można usunąć - najpierw przełącz na inny.</div>`
+          : `<div class="btns"><button class="primary" id="psw">Przełącz na ten profil</button></div>
+             <div class="btns"><button class="danger" id="pdel">Usuń profil…</button></div>`}
+    <div class="btns"><button id="pcl">Zamknij</button></div>`, s => {
+    $("#pcl", s).onclick = closeSheet;
+    if (act) $("#psave", s).onclick = () => {
+      const r = call("rename", $("#pren", s).value);
+      if (!r.ok) return toast(r.error);
+      closeSheet(); refreshHeader(); render(); toast("Nazwa zmieniona.");
+    };
+    else {
+      $("#psw", s).onclick = async () => { closeSheet(); await switchProfile(p.id); S.tab = "train"; S.sub = null; render(); window.scrollTo(0, 0); toast(`Profil: ${activeProfile().name}`); };
+      $("#pdel", s).onclick = () => deleteSheet(p);
+    }
+  });
+}
+function deleteSheet(p) {
+  sheet(`<h2>Usunąć profil „${esc(p.name)}”?</h2><pre class="txt small">Wszystkie dane tego profilu (treningi, XP, odznaki, kopie automatyczne) zostaną usunięte z tego telefonu. Tego nie da się cofnąć.\n\nNajpierw możesz pobrać kopię - wczytasz ją później w Dane i kopie.</pre>
+    <div class="btns"><button class="primary" id="d1">Pobierz kopię i usuń</button></div>
+    <div class="btns"><button class="danger" id="d2">Usuń bez kopii</button><button id="d0">Anuluj</button></div>`, s => {
+    const del = async () => { await deleteProfile(p.id); closeSheet(); render(); toast(`Profil „${p.name}” usunięty.`); };
+    $("#d0", s).onclick = closeSheet;
+    $("#d1", s).onclick = async () => {
+      const t = await kvGet("dane:" + p.id);
+      const r = await saveFile(`fitrpg_dane_${safeName(p.name)}.json`, t || "{}");
+      if (r === "abort") return toast("Kopia nie została zapisana - profil nie został usunięty.", 4000);
+      del();
+    };
+    $("#d2", s).onclick = del;
+  });
+}
+
+/* ---------------- PODZIEL SIĘ APLIKACJĄ (v2.1) ---------------- */
+function drawQR(cv, rows, quiet = 4) {
+  const n = rows.length + quiet * 2, ctx = cv.getContext("2d"), px = Math.floor(cv.width / n), off = Math.floor((cv.width - px * n) / 2);
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = "#000";
+  rows.forEach((r, y) => { for (let x = 0; x < r.length; x++) if (r[x] === "1") ctx.fillRect(off + (x + quiet) * px, off + (y + quiet) * px, px, px); });
+}
+function shareApp() {
+  const url = location.origin + location.pathname;
+  sheet(`<h2>Podziel się aplikacją</h2><div class="muted small">Druga osoba skanuje ten kod zwykłym aparatem telefonu i otwiera stronę FitRPG.</div>
+    <div class="qrbox"><canvas id="shcv" width="592" height="592"></canvas></div>
+    <div class="small center" style="word-break:break-all">${esc(url)}</div>
+    <div class="small" style="margin-top:8px"><b>Instalacja:</b> Android - Chrome → ⋮ → „Zainstaluj aplikację”. iPhone - Safari → Udostępnij → „Do ekranu początkowego”.</div>
+    <div class="muted small" style="margin-top:6px">Udostępniasz tylko aplikację - Twoje treningi i profile zostają na tym telefonie.</div>
+    <div class="btns">${navigator.share ? `<button class="primary" id="shs">Wyślij link</button>` : ""}<button id="shc">Kopiuj link</button></div>
+    <div class="btns"><button id="shx">Zamknij</button></div>`, s => {
+    $("#shx", s).onclick = closeSheet;
+    if ($("#shs", s)) $("#shs", s).onclick = () => navigator.share({ title: "FitRPG", text: "FitRPG - trening jako gra RPG. Otwórz i zainstaluj aplikację:", url }).catch(() => {});
+    $("#shc", s).onclick = async () => {
+      try { await navigator.clipboard.writeText(url); toast("Link skopiowany."); } catch (e) { toast(url, 6000); }
+    };
+  });
+  drawQR($("#shcv"), call("qr_rows", url, "M"));
+}
+
+/* ---------------- PRZEKAZANIE PROFILU MIĘDZY TELEFONAMI (v2.1) ----------------
+   Wyślij: animowany kod QR (fitrpg_przekaz.py: całe dane albo tylko zmiany od stanu znanego drugiemu telefonowi).
+   Odbierz: aparat zbiera ramki, Python odtwarza dane nadawcy i łączy je z AKTYWNYM profilem tego telefonu. */
+const pxMeta = () => { const me = activeProfile(), sm = syncMeta(); return JSON.stringify({ uid: me.id, name: me.name, links: me.links || [], device: sm.device, device_name: sm.name, app: APP_VERSION }); };
+async function pxSend(full) {
+  if (getRun()) return toast("Najpierw zakończ trwający dungeon.", 4000);
+  await S.saving;
+  const me = activeProfile();
+  const r = call("px_make", pxMeta(), (await kvGet("znane:" + me.id)) || "", !!full);
+  if (!r.ok) return infoSheet("Przekazanie profilu", r.error);
+  await kvWrite({ ["znane:" + me.id]: r.known });
+  const fr = r.frames, cache = {};
+  let i = 0, timer = null;
+  sheet(`<h2>Wyślij profil „${esc(me.name)}”</h2>
+    <div class="muted small">Na drugim telefonie: ⚙️ Ustawienia → Przekazanie profilu → <b>📥 Odbierz</b> i skieruj aparat na ten ekran.${fr.length > 1 ? " Kody zmieniają się same - trzymaj aparat, aż zbierze wszystkie." : ""}</div>
+    <div class="qrbox"><canvas id="pxcv" width="595" height="595"></canvas></div>
+    <div class="row small"><span class="grow" id="pxi"></span><span class="muted" style="flex:none">${r.delta ? "tylko zmiany" : "całe dane"} · ${r.entries} wpisów</span></div>
+    ${r.delta ? `<div class="btns"><button id="pxfull">Wyślij całość</button></div><div class="muted small">„Wyślij całość”, gdy drugi telefon napisze, że brakuje wspólnego stanu.</div>` : ""}
+    <div class="btns"><button class="primary" id="pxok">✔ Drugi telefon odebrał</button><button id="pxx">Zamknij</button></div>`);
+  const lock = await wakeLock();
+  const draw = () => {
+    const cv = $("#pxcv"); if (!cv) return;
+    drawQR(cv, cache[i] || (cache[i] = call("px_qr", fr[i], r.ver, r.ecl)));
+    $("#pxi").textContent = fr.length > 1 ? `Kod ${i + 1} z ${fr.length}` : "Jeden kod";
+    i = (i + 1) % fr.length;
+  };
+  draw();
+  if (fr.length > 1) timer = setInterval(draw, 450);
+  S.onClose = () => { clearInterval(timer); if (lock) lock.release().catch(() => {}); };
+  $("#pxx").onclick = closeSheet;
+  $("#pxok").onclick = async () => {
+    await kvWrite({ ["znane:" + me.id]: W.px_confirm((await kvGet("znane:" + me.id)) || "", r.dig) });
+    closeSheet(); toast("Zapamiętano - następnym razem wystarczą same zmiany.", 4000);
+  };
+  if ($("#pxfull")) $("#pxfull").onclick = () => { closeSheet(); pxSend(true); };
+}
+async function pxFileSend() {
+  await S.saving;
+  const me = activeProfile();
+  const r = call("px_file", pxMeta(), (await kvGet("znane:" + me.id)) || "");
+  await kvWrite({ ["znane:" + me.id]: r.known });
+  const res = await saveFile(r.name, r.text);
+  if (res !== "abort") toast("Plik profilu gotowy. Na drugim telefonie: ⚙️ Ustawienia → 📂 Wczytaj plik.", 5000);
+}
+function pxReceive() {
+  if (getRun()) return toast("Najpierw zakończ trwający dungeon.", 4000);
+  const got = {};
+  let tid = null, n = 0;
+  openScanner("Odbierz profil", "Na drugim telefonie: ⚙️ Ustawienia → Przekazanie profilu → <b>📤 Wyślij</b>. Skieruj aparat na zmieniające się kody - zbieram je po kolei.", t => {
+    const m = /^FP1([0-9A-Z]{4})(\d{3})(\d{3})([\s\S]*)\.$/.exec(t);
+    if (!m) return false;
+    const k = +m[2], N = +m[3];
+    if (m[1] !== tid) { tid = m[1]; n = N; Object.keys(got).forEach(x => delete got[x]); }   // nowy przekaz (np. „Wyślij całość”)
+    if (k < 1 || k > n) return false;
+    if (!got[k]) { got[k] = m[4]; if (navigator.vibrate) navigator.vibrate(15); }
+    const c = Object.keys(got).length, el = $("#pxprog");
+    if (el) el.innerHTML = `Odebrano kodów: <b>${c} / ${n}</b><div class="pxgrid">${Array.from({ length: n }, (_, j) => `<i class="${got[j + 1] ? "on" : ""}"></i>`).join("")}</div>`;
+    if (c < n) return false;
+    closeSheet();
+    pxLoaded(call("px_load", Array.from({ length: n }, (_, j) => got[j + 1]).join(""), false));
+    return true;
+  }, `<div id="pxprog" class="small" style="margin-top:8px">Czekam na pierwszy kod…</div>`);
+}
+function pxLoaded(info) {
+  if (navigator.vibrate) navigator.vibrate(80);
+  if (!info.ok) return infoSheet("Odbiór profilu", info.error);
+  pxDecide(info);
+}
+async function pxDecide(info, forced = false) {
+  const me = activeProfile();
+  const mine = p => p.id === info.uid || (p.links || []).includes(info.uid) || (info.links || []).includes(p.id);
+  const other = P.list.find(p => p.id !== me.id && mine(p));
+  if (!forced && other && !mine(me)) {             // ta osoba ma na tym telefonie inny (nieaktywny) profil
+    return sheet(`<h2>Profil „${esc(info.name)}”</h2><div class="small">Odebrany profil jest połączony z profilem <b>${esc(other.name)}</b> na tym telefonie, a aktywny jest „${esc(me.name)}”.</div>
+      <div class="btns"><button class="primary" id="c1">Przełącz na „${esc(other.name)}” i odbierz</button></div>
+      <div class="btns"><button id="c2">Odbierz do „${esc(me.name)}”</button><button id="c0">Anuluj</button></div>`, s => {
+      $("#c0", s).onclick = closeSheet;
+      $("#c1", s).onclick = async () => { closeSheet(); await switchProfile(other.id); render(); pxDecide(info, true); };
+      $("#c2", s).onclick = () => { closeSheet(); pxDecide(info, true); };
+    });
+  }
+  const a = call("px_analyze", (await kvGet("znane:" + me.id)) || "", me.id, JSON.stringify(me.links || []));
+  if (!a.ok) return infoSheet("Odbiór profilu", a.error);
+  const head = `<div class="small" style="margin:6px 0 10px">Odebrano profil <b>${esc(a.name)}</b> z telefonu „${esc(a.devn)}”: wpisów ${a.n}, XP ${a.xp}.<br>Aktywny profil na tym telefonie: <b>${esc(me.name)}</b> (wpisów ${a.local_n}, XP ${a.local_xp}).</div>`;
+  const ask = (title, body, buttons) => sheet(`<h2>${esc(title)}</h2>${head}${body}${buttons}<div class="btns"><button id="c0">Anuluj</button></div>`, s => {
+    $("#c0", s).onclick = closeSheet;
+    s.querySelectorAll("[data-px]").forEach(b => (b.onclick = () => {
+      const ch = b.dataset.px;
+      if (ch === "replace") return confirmSheet("Zastąpić dane?", `Dane profilu „${me.name}” na tym telefonie zostaną zastąpione danymi profilu „${a.name}”.\n(Poprzednie dane zostają w kopii automatycznej.)`, "Zastąp dane", () => pxFinish(me, ch, a));
+      closeSheet(); pxFinish(me, ch, a);
+    }));
+  });
+  const btnNew = `<div class="btns"><button data-px="new">Zapisz jako nowy profil „${esc(a.name)}”</button></div>`;
+  switch (a.situation) {
+    case "need_full":
+      return infoSheet("Brakuje wspólnego stanu", "Drugi telefon wysłał tylko zmiany od wcześniejszego przekazania, którego ten telefon nie zna.\n\nNa telefonie nadawcy dotknij „Wyślij całość” i zeskanuj kody jeszcze raz.");
+    case "same":
+      await pxFinish(me, "none", a);
+      return infoSheet("Odbiór profilu", `Profil „${me.name}” ma już dokładnie te same dane co drugi telefon.`);
+    case "nothing":
+      await pxFinish(me, "none", a);
+      return infoSheet("Odbiór profilu", `Drugi telefon nie ma nowych danych - profil „${me.name}” na tym telefonie jest nowszy.\n\nAby przekazać zmiany na drugi telefon, tutaj wybierz 📤 Wyślij, a tam 📥 Odbierz.`);
+    case "pull":
+      if (!a.linked && a.local_empty && !forced)
+        return ask("Odebrano profil", `<div class="muted small">Aktywny profil „${esc(me.name)}” nie ma jeszcze treningów.</div>`,
+          `<div class="btns"><button class="primary" data-px="new">Zapisz jako nowy profil „${esc(a.name)}”</button></div><div class="btns"><button data-px="merge">Zapisz w profilu „${esc(me.name)}”</button></div>`);
+      return ask("Odebrano zmiany", `<div class="muted small">Ten telefon nie miał nowych zmian w tym profilu - zapisane zostaną dane z drugiego telefonu.</div>`,
+        `<div class="btns"><button class="primary" data-px="merge">Zapisz dane</button></div>`);
+    case "merge":
+      return ask("Odebrano zmiany", `<div class="muted small">Oba telefony mają nowe treningi - zostaną połączone (bez podwójnych nagród).</div>`,
+        `<div class="btns"><button class="primary" data-px="merge">Połącz zmiany</button></div>`);
+    default:                                          // choice: pierwsze przekazanie, oba profile mają treningi
+      return ask("Pierwsze przekazanie", `<div class="muted small">Te profile nie wymieniały jeszcze danych. Jeśli to ta sama osoba - połącz dane (suma treningów z obu telefonów). Jeśli nie - zapisz jako nowy profil.</div>`,
+        `<div class="btns"><button class="primary" data-px="merge">Połącz z profilem „${esc(me.name)}”</button></div>${btnNew}<div class="btns"><button class="danger" data-px="replace">Zastąp dane profilu „${esc(me.name)}”</button></div>`);
+  }
+}
+async function pxFinish(me, choice, a) {
+  const r = call("px_apply", choice, (await kvGet("znane:" + me.id)) || "");
+  if (!r.ok) return infoSheet("Odbiór profilu", r.error);
+  if (choice === "new") {
+    const id = await createProfile(r.name, r.new_data, a.uid ? [a.uid] : [], r.known);
+    await switchProfile(id);
+    S.tab = "train"; S.sub = null; render();
+    return infoSheet("Gotowe ✔", `Zapisano nowy profil „${r.name}” i przełączono na niego.`);
+  }
+  addLink(me, a.uid);
+  await kvWrite({ ["znane:" + me.id]: r.known });
+  await saveReg();
+  if (choice === "none") return;
+  refreshHeader(); render();
+  infoSheet("Gotowe ✔", `${r.summary}\n\nProfil „${me.name}”: wpisów ${r.entries}, XP ${r.total}.`);
 }
 
 /* ---------------- instalacja i aktualizacje (PWA) ---------------- */

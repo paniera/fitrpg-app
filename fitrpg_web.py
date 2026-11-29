@@ -6,6 +6,10 @@ Rdzeń (fitrpg_core.py) i synchronizacja (fitrpg_sync.py) są TE SAME co w progr
 przez Pyodide (Python w WebAssembly), więc XP, rekordy, zadania, odznaki i cofanie liczą się identycznie. Ten moduł
 tylko zamienia wywołania z JavaScriptu na operacje rdzenia i zwraca wyniki jako JSON. Zapis danych: JavaScript
 (pamięć przeglądarki + kopie), przez funkcję przekazaną do boot().
+
+v2.1: profile - w Pythonie są zawsze dane AKTYWNEGO profilu (switch() podmienia je przy przełączeniu; spis profili
+i zapis prowadzi app.js w IndexedDB). Przekazanie profilu między telefonami: fitrpg_przekaz.py (px_*), kody QR:
+fitrpg_qrkod.py. Dane (także znane stany profilu) przechodzą do JavaScriptu tylko jako gotowy tekst JSON.
 """
 import copy
 import json
@@ -14,11 +18,13 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 
 import fitrpg_core as C
+import fitrpg_przekaz as PX
+import fitrpg_qrkod as QK
 import fitrpg_sync as SY
 
 GREEN, GOLD, CYAN, MUTED, TEXT, RED = "#4fd88a", "#f6bd47", "#5ccfee", "#8e95ad", "#eceef5", "#f26d6d"
 _persist = None
-S = {"store": None, "engine": None}
+S = {"store": None, "engine": None, "px": None}          # px: odebrana paczka profilu (v2.1)
 
 
 class WebStore(C.MemStore):
@@ -111,7 +117,9 @@ def header():
     rg = C.regularity_state(d["history"], date.today())
     dn, tot = _quest_counts()
     first = min((h["date"] for h in d["history"]), default="")      # pierwszy wpis (przypomnienie o kopii)
+    last = max((h["date"] for h in d["history"]), default="")       # v2.1: lista profili w Ustawieniach
     return _j(dict(name=d["profile"].get("name", "Bohater"), lvl=lvl, into=int(into), need=int(need), title=title, first=first,
+                   last=last, entries=len(d["history"]),
                    color=color, total=int(d["total_xp"]), today=int(tx), reg=f"×{rg['mult']:.2f}", streak=rg["n"],
                    rest=f"{rg['rest']}/{C.REG_REST}", quests=f"{dn}/{tot}", version=C.APP_VERSION_NAME,
                    configured=bool(d["profile"].get("configured"))))
@@ -774,6 +782,20 @@ def inspect_file(text):
         o = json.loads(text)
     except ValueError:
         return _j(dict(ok=False, error="To nie jest plik danych FitRPG (niepoprawny JSON)."))
+    if isinstance(o, dict) and o.get("f") == PX.FORMAT:                # v2.1: plik profilu (przekazanie)
+        try:
+            PX.check(o)
+        except PX.TransferError as e:
+            return _j(dict(ok=False, error=str(e)))
+        return _j(dict(ok=True, kind="profil", name=o.get("name"), devn=o.get("devn"), entries=o.get("n"), total=o.get("xp")))
+    if isinstance(o, dict) and o.get("format") == BACKUP_FORMAT:        # v2.1: kopia wszystkich profili
+        profs = [p for p in o.get("profiles", []) if isinstance(p, dict) and PX._valid_data(p.get("data"))]
+        if not profs:
+            return _j(dict(ok=False, error="Kopia nie zawiera poprawnych profili."))
+        return _j(dict(ok=True, kind="kopia_profili", created=o.get("created", ""),
+                       profiles=[dict(uid=p.get("uid"), name=p.get("name") or p["data"]["profile"].get("name"),
+                                      entries=len(p["data"]["history"]), total=int(p["data"].get("total_xp", 0)))
+                                 for p in profs]))
     if isinstance(o, dict) and o.get("format") == SY.FORMAT:
         data, kind = o.get("data"), "snapshot"
     else:
@@ -782,7 +804,8 @@ def inspect_file(text):
         return _j(dict(ok=False, error="Plik nie zawiera danych FitRPG."))
     if int(data.get("version", 0)) > C.DATA_VERSION:
         return _j(dict(ok=False, error="Dane pochodzą z nowszej wersji programu - zaktualizuj aplikację."))
-    return _j(dict(ok=True, kind=kind, entries=len(data["history"]), total=int(data.get("total_xp", 0)),
+    name = str((data.get("profile") or {}).get("name") or "")[:60]
+    return _j(dict(ok=True, kind=kind, entries=len(data["history"]), total=int(data.get("total_xp", 0)), name=name,
                    rev=o.get("rev") if kind == "snapshot" else None, device=o.get("device_name") if kind == "snapshot" else None,
                    head=SY.head_name(o["rev"], o["device"]) if kind == "snapshot" else None))
 
@@ -835,7 +858,8 @@ def link_body(meta_json):
     """Treść zapytania wymiany z komputerem (kod QR, fitrpg_qr.py). Dane telefonu nie przechodzą przez JavaScript
     (zamieniłby np. 80.0 na 80 i skrót wspólnej bazy nie zgadzałby się z komputerem)."""
     m = json.loads(meta_json)
-    body = {k: m.get(k) for k in ("k", "mode", "base", "device", "name", "app_url", "first_merge")}
+    body = {k: m.get(k) for k in ("k", "mode", "base", "device", "name", "app_url", "first_merge",
+                                  "puid", "plinks", "pname", "confirm_profile")}      # v2.1: aktywny profil telefonu
     body["data"] = None if m.get("mode") == "pull" else _d()
     return json.dumps(body, ensure_ascii=False)
 
@@ -849,11 +873,13 @@ def link_result(resp_text):
     if not isinstance(r, dict):
         return _j(dict(ok=False, error="Komputer odpowiedział niezrozumiale - czy to na pewno FitRPG?"))
     if not r.get("ok"):
-        return _j({k: r.get(k) for k in ("ok", "error", "need_choice", "pc", "pc_entries", "pc_total")})
+        return _j({k: r.get(k) for k in ("ok", "error", "need_choice", "pc", "pc_entries", "pc_total", "profile_mismatch",
+                                         "pc_profile", "phone_profile")})
     a = _link_apply(r.get("data"))
     if not a["ok"]:
         return _j(a)
-    return _j(dict(a, summary=r.get("summary", ""), action=r.get("action"), pc=r.get("pc", "")))
+    return _j(dict(a, summary=r.get("summary", ""), action=r.get("action"), pc=r.get("pc", ""),
+                   pc_puid=r.get("pc_puid", ""), pc_profile=r.get("pc_profile", "")))
 
 
 def export_snapshot(device, device_name, parent, rev):
@@ -865,3 +891,147 @@ def export_snapshot(device, device_name, parent, rev):
                 data_version=data.get("version"), digest=SY.digest(data), data=data)
     return _j(dict(name=f"fitrpg_sync_{SY.head_name(rev, device)}.json", text=json.dumps(snap, ensure_ascii=False),
                    head=SY.head_name(rev, device), rev=rev))
+
+
+# --------------------------------------------------------------------------------------
+#  PROFILE (v2.1) - spis profili i zapis: app.js (IndexedDB); tutaj zawsze dane aktywnego profilu
+# --------------------------------------------------------------------------------------
+BACKUP_FORMAT = "fitrpg-kopia-profili"
+
+
+def switch(data_json):
+    """Przełączenie profilu: dane innego profilu stają się bieżące (app.js wcześniej ustawia aktywny profil, więc
+    zapis po migracji trafia do właściwego profilu)."""
+    raw = None
+    if data_json:
+        try:
+            raw = json.loads(data_json)
+        except ValueError:
+            raw = None
+    _DG.update(key=None, est={})                 # odebrana paczka (S["px"]) zostaje: odbiór po przełączeniu profilu
+    _install(_load(raw))
+    p = _d()["profile"]
+    return _j(dict(ok=True, configured=bool(p.get("configured")), name=p.get("name", "")))
+
+
+def new_profile_data(name):
+    """Dane nowego, pustego profilu (imię = nazwa profilu; reszta do uzupełnienia w Postać i profil)."""
+    d = copy.deepcopy(C.DEFAULT_DATA)
+    d["profile"]["name"] = str(name or "").strip()[:60] or "Nowy profil"
+    return _j(d)
+
+
+def rename(name):
+    name = str(name or "").strip()[:60]
+    if not name:
+        return _j(dict(ok=False, error="Wpisz nazwę profilu."))
+    p = _d()["profile"]
+    p["name"] = name
+    p["updated"] = datetime.now().isoformat(timespec="seconds")
+    S["store"].save()
+    return _j(dict(ok=True, name=name))
+
+
+def file_data(text):
+    """Dane z pliku kopii (fitrpg_dane.json albo migawka) jako tekst JSON - np. do nowego profilu."""
+    return json.dumps(_file_data(text), ensure_ascii=False)
+
+
+def backup_split(text):
+    """Kopia wszystkich profili -> lista profili (dane jako tekst JSON)."""
+    o = json.loads(text)
+    out = []
+    for p in o.get("profiles", []) if isinstance(o, dict) else []:
+        d = p.get("data") if isinstance(p, dict) else None
+        if PX._valid_data(d):
+            out.append(dict(uid=str(p.get("uid") or ""), name=str(p.get("name") or d["profile"].get("name") or "Profil")[:60],
+                            links=[str(x) for x in (p.get("links") or [])][:50], data=json.dumps(d, ensure_ascii=False)))
+    return _j(out)
+
+
+def qr_rows(text, ecl="M"):
+    """Kod QR (np. adres aplikacji) jako wiersze "0101…" do narysowania."""
+    return _j(QK.qr_rows(str(text), ecl))
+
+
+# --------------------------------------------------------------------------------------
+#  PRZEKAZANIE PROFILU MIĘDZY TELEFONAMI (v2.1, fitrpg_przekaz.py) - tylko aktywny profil
+#  known_text: znane stany aktywnego profilu (tekst JSON z IndexedDB) - wraca zmieniony do zapisania
+# --------------------------------------------------------------------------------------
+def px_make(meta_json, known_text, full=False, ver=PX.FRAME_VER, ecl=PX.FRAME_ECL):
+    """Kody QR z danymi aktywnego profilu: tylko zmiany od stanu znanego drugiemu telefonowi albo całe dane."""
+    try:
+        pkg, known = PX.build(_d(), json.loads(meta_json), PX.known_load(known_text), bool(full))
+        text = PX.encode(pkg)
+        frames = PX.to_frames(text, int(ver), ecl)
+    except PX.TransferError as e:
+        return _j(dict(ok=False, error=str(e)))
+    return _j(dict(ok=True, frames=frames, delta="patch" in pkg, chars=len(text), dig=pkg["dig"], entries=pkg["n"],
+                   ver=int(ver), ecl=ecl, known=json.dumps(known, ensure_ascii=False)))
+
+
+def px_qr(frame, ver=PX.FRAME_VER, ecl=PX.FRAME_ECL):
+    return _j(QK.qr_rows(str(frame), ecl, min_ver=int(ver), mode="alnum"))
+
+
+def px_confirm(known_text, dig):
+    """Drugi telefon odebrał wysłany stan (przycisk „Odebrano”) - następnym razem wystarczą zmiany od niego."""
+    return json.dumps(PX.known_confirm(PX.known_load(known_text), dig), ensure_ascii=False)
+
+
+def px_file(meta_json, known_text):
+    """Plik profilu (całe dane aktywnego profilu) do wysłania np. przez Udostępnij."""
+    pkg, known = PX.build(_d(), json.loads(meta_json), PX.known_load(known_text), full=True)
+    safe = "".join(c if c.isalnum() else "_" for c in (pkg["name"] or "profil"))[:30]
+    return _j(dict(name=f"FitRPG_profil_{safe}_{PX.stamp()}.json", text=PX.to_file(pkg),
+                   known=json.dumps(known, ensure_ascii=False)))
+
+
+def px_load(text, is_file=False):
+    """Odebrane kody (połączone fragmenty) albo plik profilu: odczyt i sprawdzenie paczki."""
+    try:
+        pkg = PX.from_file(text) if is_file else PX.decode(text)
+        if pkg is None:
+            raise PX.TransferError("To nie jest plik profilu FitRPG.")
+    except PX.TransferError as e:
+        return _j(dict(ok=False, error=str(e)))
+    S["px"] = {"pkg": pkg, "ana": None}
+    return _j(dict(ok=True, uid=pkg.get("uid"), name=pkg.get("name"), links=pkg.get("links", []), devn=pkg.get("devn"),
+                   n=pkg.get("n"), xp=pkg.get("xp"), delta="patch" in pkg, dig=pkg.get("dig")))
+
+
+def px_analyze(known_text, uid, links_json):
+    """Co zrobić z odebranym profilem na AKTYWNYM profilu tego telefonu (sytuacje: fitrpg_przekaz.analyze)."""
+    px = S.get("px")
+    if not px:
+        return _j(dict(ok=False, error="Najpierw odbierz dane z drugiego telefonu."))
+    try:
+        ana = PX.analyze(px["pkg"], _d(), PX.known_load(known_text), str(uid or ""), json.loads(links_json or "[]"))
+    except PX.TransferError as e:
+        return _j(dict(ok=False, error=str(e)))
+    px["ana"] = ana
+    return _j({k: v for k, v in ana.items() if k not in ("R", "B")})
+
+
+def px_apply(choice, known_text):
+    """Wynik odbioru: merge / replace / new (nowy profil) / none (bez zmian danych, tylko zapamiętanie stanu)."""
+    px = S.get("px")
+    ana = px.get("ana") if px else None
+    if not ana or ana.get("R") is None:
+        return _j(dict(ok=False, error="Najpierw odbierz dane z drugiego telefonu."))
+    R, known = ana["R"], PX.known_load(known_text)
+    if choice == "none":
+        S["px"] = None
+        return _j(dict(ok=True, summary="Bez zmian.", known=json.dumps(PX.known_add(known, R, ok=True), ensure_ascii=False)))
+    try:
+        data, summary = PX.apply(ana, _d(), choice)
+    except PX.TransferError as e:
+        return _j(dict(ok=False, error=str(e)))
+    S["px"] = None
+    if choice == "new":
+        return _j(dict(ok=True, summary=summary, new_data=json.dumps(data, ensure_ascii=False),
+                       name=str(data["profile"].get("name") or ana.get("name") or "Profil")[:60],
+                       known=json.dumps(PX.known_add([], R, ok=True), ensure_ascii=False)))
+    _install(_load(copy.deepcopy(data)))
+    return _j(dict(ok=True, summary=summary, entries=len(_d()["history"]), total=int(_d()["total_xp"]),
+                   known=json.dumps(PX.known_add(known, R, ok=True), ensure_ascii=False)))
