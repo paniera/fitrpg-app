@@ -4,11 +4,14 @@
    eksport / import / synchronizacja plikiem. Trwający dungeon jest zapamiętany osobno (można go dokończyć po
    zamknięciu aplikacji). */
 "use strict";
-const APP_VERSION = "2.0-beta-mobile-20261127-1bd7f488";            // podmieniane przez zbuduj_mobile.py
+const APP_VERSION = "2.0-mobile-20261129-3bff3f7d";            // podmieniane przez zbuduj_mobile.py
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
 const PY_FILES = ["fitrpg_core.py", "fitrpg_sync.py", "fitrpg_web.py"];
 const KEY = "fitrpg_dane", KEY_PEND = "fitrpg_serie", KEY_SYNC = "fitrpg_sync", KEY_BASE = "fitrpg_sync_baza", KEY_RUN = "fitrpg_dungeon";
 const KEY_LINK = "fitrpg_komputer", KEY_LINK_PEND = "fitrpg_komputer_wymiana";   // wymiana z komputerem (kod QR)
+const KEY_BACKUP = "fitrpg_kopia_pobrana", KEY_SNOOZE = "fitrpg_kopia_przypomnij";   // przypomnienie o kopii (v2.0)
+const BACKUP_DAYS = 7;
+const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const FORCE_NAV = localStorage.getItem("fitrpg_test_przekierowanie") === "1";    // test: zawsze przez przekierowanie
 
 let W = null;                                        // moduł fitrpg_web (Python)
@@ -135,10 +138,37 @@ function opts(list, cur, all) { return `<option value="">${all}</option>` + list
 // filtry jak na komputerze: [klucz, etykieta "wszystkie"]; dwa pierwsze zawsze widoczne, reszta w "Więcej filtrów"
 const EX_FILTERS = [["partia", "Partia: wszystkie"], ["sprzet", "Sprzęt: dowolny"], ["gatunek", "Rodzaj: każdy"],
   ["poziom", "Poziom: każdy"], ["miejsce", "Miejsce: każde"], ["obc", "Ciężar: dowolny"]];
+/* przypomnienie o kopii (v2.0): dane są tylko na telefonie - gdy od ostatniej wymiany z komputerem albo pobrania
+   kopii (a bez nich: od pierwszego wpisu) minęło BACKUP_DAYS dni, nad listą ćwiczeń pojawia się karta */
+function backupDue() {
+  const h = call("header");
+  if (!h.configured || !h.first) return null;
+  const now = Date.now(), snooze = Date.parse(localStorage.getItem(KEY_SNOOZE) || "") || 0;
+  if (snooze > now) return null;
+  const marks = [linkMeta().last, localStorage.getItem(KEY_BACKUP)].map(x => Date.parse(x || "")).filter(x => x > 0);
+  const last = marks.length ? Math.max(...marks) : null;
+  const days = Math.floor((now - (last ?? Date.parse(h.first))) / 86400000);
+  return days >= BACKUP_DAYS ? { days, never: last === null } : null;
+}
+function backupCard() {
+  const b = backupDue();
+  if (!b) return "";
+  return `<div class="card backup"><b>💾 Zrób kopię danych</b>
+    <div class="small" style="margin:4px 0 8px">${b.never ? "Nie było jeszcze kopii ani wymiany z komputerem." : `Ostatnia kopia lub wymiana z komputerem: ${b.days} dni temu.`}
+      Twoje treningi są tylko na tym telefonie - kopia chroni je np. przy zgubieniu telefonu.</div>
+    <div class="row"><button class="primary" id="bk_pc">📲 Komputer</button><button id="bk_file">Pobierz kopię</button><button class="ghost" id="bk_later" style="flex:none">Później</button></div></div>`;
+}
+function bindBackupCard() {
+  if (!$("#bk_pc")) return;
+  const go = sub => { S.tab = "more"; S.sub = sub; render(); window.scrollTo(0, 0); };
+  $("#bk_pc").onclick = () => go("pc");
+  $("#bk_file").onclick = () => go("data");
+  $("#bk_later").onclick = () => { localStorage.setItem(KEY_SNOOZE, new Date(Date.now() + 3 * 86400000).toISOString()); $(".backup").remove(); };
+}
 function renderList() {
   const F = S.filters, q = S.q;
   const sel = ([k, all]) => `<select data-f="${k}" aria-label="${esc(all.split(":")[0])}">${opts(F[k], q[k], all)}</select>`;
-  main().innerHTML = `
+  main().innerHTML = backupCard() + `
   <div class="card">
     <input id="q" type="search" placeholder="Szukaj ćwiczenia (też: dips, bench, plank)…" value="${esc(q.text)}">
     <div class="row" style="margin-top:8px">${sel(EX_FILTERS[0])}${sel(EX_FILTERS[1])}</div>
@@ -164,6 +194,7 @@ function renderList() {
   $("#fclr").onclick = () => { Object.assign(q, { text: "", partia: "", sprzet: "", gatunek: "", poziom: "", miejsce: "", obc: "", fav: false, done: false, sort: F.sorts[0] }); renderList(); };
   main().querySelectorAll("[data-chip]").forEach(b => (b.onclick = () => { q[b.dataset.chip] = !q[b.dataset.chip]; b.classList.toggle("on"); updateList(); }));
   $("#exlist").onclick = e => { const it = e.target.closest("[data-ex]"); if (it) openExercise(+it.dataset.ex); };
+  bindBackupCard();
   updateList();
 }
 function updateList() {
@@ -284,7 +315,7 @@ function renderQuests() {
       <div class="qhead"><b>${q.done ? "✔ " : ""}${esc(q.text)}</b><span class="qxp">${q.claimed ? "ODEBRANO " : ""}+${q.xp} XP<br>${"★".repeat(q.diff)}${"☆".repeat(3 - q.diff)}</span></div>
       <div class="pbar"><i style="width:${Math.min(100, 100 * q.prog / q.target)}%;background:${q.done ? "var(--green)" : "var(--cyan)"}"></i></div>
       <div class="muted small" style="margin-top:4px">${q.prog} / ${q.target}${q.ex && !q.done ? " · dotknij, aby przejść do ćwiczenia" : ""}</div></div>`).join("")}`).join("") +
-    `<div class="muted small" style="padding:6px">Wymagania są dobierane do Twoich rekordów; seria będąca wielokrotnością wymogu liczy się kilka razy. Nagroda trafia na konto automatycznie.</div>`;
+    `<div class="muted small" style="padding:6px">Zadania z ćwiczeniami dotyczą Twoich najsłabszych partii ciała (najniższe poziomy w Postać → Atrybuty). Wymagania są dobierane do Twoich rekordów; seria będąca wielokrotnością wymogu liczy się kilka razy. Nagroda trafia na konto automatycznie.</div>`;
   main().onclick = e => {
     const c = e.target.closest("[data-q]"); if (!c) return;
     const [kind, i] = c.dataset.q.split(":"); const q = groups.find(g => g.kind === kind).items[+i];
@@ -667,7 +698,7 @@ function renderData() {
     <div class="muted small">Dane są zapisane w pamięci tej przeglądarki (z automatycznymi kopiami z ostatnich dni). Co jakiś czas pobierz kopię i zachowaj ją np. na Dysku Google.</div>
     <div class="btns"><button id="exp">Pobierz kopię danych</button></div>
     <div class="btns"><button id="imp">Wczytaj dane z pliku (zastąp wszystko)</button></div>
-    <div class="muted small">„Wczytaj” służy np. do pierwszego przeniesienia danych z komputera: plik <b>fitrpg_dane.json</b> z folderu programu albo najnowsza migawka z folderu synchronizacji.</div>
+    <div class="muted small">„Wczytaj” zastępuje dane na tym telefonie danymi z pliku kopii (np. <b>fitrpg_dane.json</b> z folderu programu na komputerze). Wygodniej i bez plików: <b>Więcej → Komputer (kod QR)</b>.</div>
   </div>
   <div class="card"><h3>TO URZĄDZENIE</h3>
     <div class="fields"><div><label>Nazwa telefonu (widoczna na komputerze)</label><input id="dname" value="${esc(m.name)}"></div></div>
@@ -675,7 +706,10 @@ function renderData() {
   </div>`;
   bindBack();
   $("#dname").onchange = e => { const mm = syncMeta(); mm.name = e.target.value.trim() || "Telefon"; setSyncMeta(mm); };
-  $("#exp").onclick = async () => { const r = await saveFile("fitrpg_dane.json", W.export_data()); if (r !== "abort") toast("Kopia danych gotowa."); };
+  $("#exp").onclick = async () => {
+    const r = await saveFile("fitrpg_dane.json", W.export_data());
+    if (r !== "abort") { localStorage.setItem(KEY_BACKUP, new Date().toISOString().slice(0, 19)); toast("Kopia danych gotowa."); }
+  };
   $("#imp").onclick = async () => {
     if (getRun()) return toast("Najpierw zakończ trwający dungeon.", 4000);
     const files = await pickFiles(false); if (!files.length) return;
@@ -828,7 +862,10 @@ function renderAbout() {
     <div>Wersja aplikacji: <b>${APP_VERSION}</b></div>
     <div class="muted small" style="margin-top:6px">Ta sama logika co w programie na komputer (rdzeń w Pythonie uruchamiany w przeglądarce). Aplikacja działa bez internetu po pierwszym uruchomieniu i aktualizuje się sama, gdy pojawi się nowa wersja.</div>
     <div class="btns"><button id="upd">Sprawdź aktualizację</button></div>
-    ${S.installEvt ? `<div class="btns"><button class="primary" id="inst">Zainstaluj aplikację</button></div>` : `<div class="muted small" style="margin-top:8px">Instalacja na Androidzie: menu Chrome (⋮) → „Dodaj do ekranu głównego” / „Zainstaluj aplikację”.</div>`}
+    ${S.installEvt ? `<div class="btns"><button class="primary" id="inst">Zainstaluj aplikację</button></div>` : ""}
+    <div class="small" style="margin-top:10px"><b>Instalacja na telefonie</b></div>
+    <div class="muted small" style="${IS_IOS ? "color:var(--text)" : ""}">📱 <b>iPhone:</b> otwórz adres aplikacji w Safari → przycisk <b>Udostępnij</b> (kwadrat ze strzałką) → <b>„Do ekranu początkowego”</b> → Dodaj. Na iPhonie dane przenoś z komputerem, wpisując ręcznie adres i kod spod kodu QR (nie skanuj go aparatem - otworzyłby Safari zamiast aplikacji).</div>
+    <div class="muted small" style="margin-top:4px;${IS_IOS ? "" : "color:var(--text)"}">🤖 <b>Android:</b> Chrome → menu <b>⋮</b> → <b>„Zainstaluj aplikację”</b> (albo „Dodaj do ekranu głównego”).</div>
     <div class="muted small" id="stor" style="margin-top:8px"></div></div>`;
   bindBack();
   $("#upd").onclick = async () => { const r = await navigator.serviceWorker?.getRegistration(); if (r) { await r.update(); toast(r.installing || r.waiting ? "Pobieranie nowej wersji…" : "Masz najnowszą wersję."); } else toast("Aktualizacje działają po zainstalowaniu ze strony (https)."); };

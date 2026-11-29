@@ -110,7 +110,8 @@ def header():
     tx = sum(h["xp"] + h.get("bonus", 0) for h in d["history"] if h["date"] == today)
     rg = C.regularity_state(d["history"], date.today())
     dn, tot = _quest_counts()
-    return _j(dict(name=d["profile"].get("name", "Bohater"), lvl=lvl, into=int(into), need=int(need), title=title,
+    first = min((h["date"] for h in d["history"]), default="")      # pierwszy wpis (przypomnienie o kopii)
+    return _j(dict(name=d["profile"].get("name", "Bohater"), lvl=lvl, into=int(into), need=int(need), title=title, first=first,
                    color=color, total=int(d["total_xp"]), today=int(tx), reg=f"×{rg['mult']:.2f}", streak=rg["n"],
                    rest=f"{rg['rest']}/{C.REG_REST}", quests=f"{dn}/{tot}", version=C.APP_VERSION_NAME,
                    configured=bool(d["profile"].get("configured"))))

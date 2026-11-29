@@ -65,8 +65,8 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-APP_VERSION = "2.0-beta"
-APP_VERSION_NAME = "2.0 Beta"         # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
+APP_VERSION = "2.0"
+APP_VERSION_NAME = "2.0"              # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
 GREEN = "#4fd88a"            # kolor komunikatu o wykonanym zadaniu (paleta interfejsu: fitrpg.py)
 APP_TITLE = f"FitRPG v{APP_VERSION_NAME} - trening jako gra RPG (telefon + komputer)"
 BASE_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
@@ -3612,9 +3612,11 @@ def dungeon_stage(engine, run, i, kg=0.0, t=0.0):
 
 
 def dungeon_finish(engine, run, cleared, elapsed):
-    """Koniec przejścia. cleared: premia za ukończenie (× mnożnik poziomu) i ewentualny bonus za rekord czasu (wpis
-    "ukończenie" z danymi do cofnięcia); poddanie się: XP za ukończone etapy zostaje, bez mnożnika.
-    Zwraca (linie podsumowania, premia). Odznaki, zadania i zapis - po stronie wywołującego (jak po treningu)."""
+    """Koniec przejścia. cleared: premia za ukończenie (× mnożnik poziomu) - wpis "ukończenie" z danymi do cofnięcia;
+    poddanie się: XP za ukończone etapy zostaje, bez mnożnika. Zwraca (linie podsumowania, premia). Odznaki, zadania
+    i zapis - po stronie wywołującego (jak po treningu).
+    v2.0: rekord czasu jest tylko zapisywany i pokazywany - bez premii XP (żeby nie opłacało się ćwiczyć byle jak, na
+    czas). Wpisy sprzed v2.0 z premią za czas zostają bez zmian (historia nie jest przeliczana)."""
     d = engine.s.data
     dg = DUNGEON_BY_ID[run["dg"]]
     day = date.fromisoformat(run["day"])
@@ -3629,12 +3631,8 @@ def dungeon_finish(engine, run, cleared, elapsed):
         rec = dd["records"].get(dg["id"])
         prev_rec, set_rec = copy.deepcopy(rec), rec is None or elapsed < rec["time"]
         if set_rec:
-            if rec is not None and rec["time"] > 0 and (rec["time"] - elapsed) / rec["time"] >= .02:
-                # im większa poprawa czasu, tym większy bonus (jedno duże pobicie > kilka małych)
-                z = 2.0 * math.log(min(rec["time"] / max(elapsed, 1.0), 4.0 / 3.0))   # liczy się maks. 25% poprawy
-                tb = max(1, int(round(run["base"] * .04 * (dg["tier"] + 1) * rec_curve(z) / rec_curve(DG_REC_Z0))))
-                bonus += tb
-                lines.append([f"★ Nowy rekord czasu (poprzednio {fmt_time(rec['time'])}): +{tb} XP", DG_GOLD])
+            if rec is not None:
+                lines.append([f"Nowy najlepszy czas (poprzednio {fmt_time(rec['time'])})", DG_TEXT])
             dd["records"][dg["id"]] = {"time": round(elapsed, 1), "date": date.today().isoformat()}
         dd["runs"][dg["id"]]["clears"] = dd["runs"][dg["id"]].get("clears", 0) + 1
         # wpis ukończenia zawsze (także przy 0 XP) - z danymi do cofnięcia licznika i rekordu czasu
@@ -4195,8 +4193,9 @@ def exercise_stats_lines(data, ex_id, S=None):
 # --------------------------------------------------------------------------------------
 #  ZADANIA DZIENNE / TYGODNIOWE
 #  Każde zadanie z ćwiczeniem ma wymóg liczony z Twojego rekordu (33-66%), więc serie "dla zaliczenia"
-#  (np. deska przez sekundę) się nie liczą. Dwa zadania w każdej grupie dotyczą ćwiczeń na partie, które
-#  ostatnio trenujesz najmniej (użytkownik tego nie widzi, a nagroda jest wyższa), trzecie jest losowe.
+#  (np. deska przez sekundę) się nie liczą. v2.0: zadania z ćwiczeniem dotyczą partii ciała o NAJNIŻSZYCH poziomach
+#  (Postać -> Atrybuty): dwa pierwsze - najsłabsze partie (nagroda x1.5), trzecie (gdy wypadnie ćwiczenie) - kolejna
+#  słaba partia. Ćwiczenie: to, które na tę partię najczęściej wykonujesz; gdy brak - proste ćwiczenie podstawowe.
 # --------------------------------------------------------------------------------------
 MAIN_GROUPS = ["Klatka", "Plecy", "Barki", "Biceps", "Triceps", "Nogi", "Brzuch / Core"]
 BASIC = {"Klatka": [26, 30], "Plecy": [94, 88], "Barki": [127], "Biceps": [77, 160], "Triceps": [184, 28],
@@ -4206,6 +4205,12 @@ QUEST_V = 2
 
 def group_weight(ex, g):
     return sum(w for k, w in ex.gw.items() if k in LEG) if g == "Nogi" else ex.gw.get(g, 0.0)
+
+
+def group_level_key(data, g):
+    """Poziom partii jak w Postać -> Atrybuty (poziom + postęp do następnego) - do wyboru najsłabszych partii."""
+    lvl, into, need = level_info(group_total(data, g), .6 if g == "Nogi" else .3)
+    return lvl + into / need
 
 
 def quest_period(kind, today):
@@ -4345,14 +4350,7 @@ def gen_quests(data, kind, today, engine, salt="", since_ts=None):
     hist = [h for h in data["history"] if h["ex"] in EX_BY_ID]
     freq = Counter(h["ex"] for h in hist)
     frequent = sorted(i for i, c in freq.items() if c >= 2)        # ćwiczenia robione co najmniej 2 razy
-    since = (today - timedelta(days=14)).isoformat()
-    gx = {g: 0.0 for g in MAIN_GROUPS}
-    for h in hist:
-        if h["date"] >= since:
-            ex, a = EX_BY_ID[h["ex"]], h["xp"] + h.get("bonus", 0)
-            for g in MAIN_GROUPS:
-                gx[g] += a * group_weight(ex, g)
-    order = sorted(MAIN_GROUPS, key=lambda g: (gx[g], rnd.random()))
+    order = sorted(MAIN_GROUPS, key=lambda g: (group_level_key(data, g), rnd.random()))   # najsłabsze partie najpierw
     pcts = [.33, .4, .5] if daily else [.5, .6, .66]
     used = set()
 
@@ -4370,23 +4368,32 @@ def gen_quests(data, kind, today, engine, salt="", since_ts=None):
         ex = EX_BY_ID[i]
         return engine.ref_time(ex) >= 15 if ex.mode == "H" else ex.mode != "R" or engine.model_reps(ex) >= 5
 
-    items = []
-    for g in (order[0], order[1] if not daily else order[rnd.choice([1, 2])]):
+    def group_pool(g):
+        """Ćwiczenia na partię g: najczęściej przez Ciebie wykonywane (siłowe / izometria, partia min. 30% pracy),
+        a gdy takich brak - podstawowe, które wzorzec uznaje za wykonalne."""
+        mine = sorted((i for i in freq if i not in used and EX_BY_ID[i].mode in ("R", "H")
+                       and group_weight(EX_BY_ID[i], g) >= .3), key=lambda i: (-freq[i], i))
+        if mine:
+            return mine[:3]
         basic = [i for i in BASIC[g] if i not in used] or BASIC[g]
-        pool = [i for i in frequent if i not in used and group_weight(EX_BY_ID[i], g) >= .3] \
-            or [i for i in basic if doable(i)] or [max(basic, key=lambda i: engine.model_reps(EX_BY_ID[i])
+        return [i for i in basic if doable(i)] or [max(basic, key=lambda i: engine.model_reps(EX_BY_ID[i])
                                                        if EX_BY_ID[i].mode == "R" else 99)]
-        e = rnd.choice(pool)
+
+    items, gs_used = [], []
+    for g in (order[0], order[1] if not daily else order[rnd.choice([1, 2])]):
+        e = rnd.choice(group_pool(g))
         used.add(e)
+        gs_used.append(g)
         items.append(ex_quest(e, rnd.choice([3, 3, 4]) if daily else rnd.choice([5, 6, 8]), rnd.choice(pcts), True))
-    # trzecie zadanie - losowe, z dotychczasowego systemu
+    # trzecie zadanie - losowy rodzaj; gdy wypadnie ćwiczenie - kolejna najsłabsza partia
     cardio = [i for i in frequent if EX_BY_ID[i].mode in ("C", "D", "E")]
     kinds = ["ex", "xp"] + (["minutes"] if cardio else []) + ([] if daily else ["days"])
     c, diff = rnd.choice(kinds), rnd.choice([1, 2, 3])
     avg = _avg_day_xp(hist, today)
     if c == "ex":
-        pool = [i for i in frequent if i not in used and EX_BY_ID[i].mode in ("R", "H")] or [26, 238, 285]
-        items.append(ex_quest(rnd.choice(pool), rnd.choice([3, 3, 4]) if daily else rnd.choice([5, 6, 8]), rnd.choice(pcts), False))
+        g = next(x for x in order if x not in gs_used)
+        items.append(ex_quest(rnd.choice(group_pool(g)), rnd.choice([3, 3, 4]) if daily else rnd.choice([5, 6, 8]),
+                              rnd.choice(pcts), False))
     elif c == "xp":
         tgt = max(int((30 if daily else 150) * XP_UNIT), int(round(avg * (1 if daily else 3.0) * (.5, .8, 1.1)[diff - 1] / 10.0) * 10))
         items.append(dict(kind="xp", text=f"Zdobądź co najmniej {tgt} XP z ćwiczeń {'dzisiaj' if daily else 'w tym tygodniu'}",
@@ -4441,19 +4448,8 @@ def award_quests(engine, data, today):
     return lines, xp
 
 
-def load_key_api(ctx):
-    """Opcjonalne rozszerzenie: jeśli obok programu leży plik klucza, udostępnia dodatkową funkcję."""
-    p = BASE_DIR / "fitrpg_klucz.py"
-    if not p.is_file():
-        return None
-    try:
-        spec = importlib.util.spec_from_file_location("fitrpg_klucz", str(p))
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        api = mod.register(ctx)
-        return api if isinstance(api, dict) and callable(api.get("reroll_quests")) else None
-    except (Exception, SystemExit):
-        return None
+# v2.0: usunięto ukryte rozszerzenie "plik klucza" (fitrpg_klucz.py obok programu był wykonywany i dodawał
+# przelosowanie zadań) - program rozdawany innym osobom nie wykonuje żadnego kodu z plików obok siebie.
 
 
 def star_png(size, color, hollow=False, ss=4):

@@ -90,6 +90,10 @@ pre.txt { white-space: pre-wrap; font: inherit; margin: 0; }
 .sheet .lvlup { text-align: center; font-weight: 800; font-size: 20px; margin: 6px 0; }
 .btns { display: flex; gap: 8px; margin-top: 14px; }
 .btns > * { flex: 1; }
+/* przypomnienie o kopii danych */
+.card.backup { border-left: 5px solid var(--gold); background: #211d12; }
+.card.backup .row button { padding: 9px 8px; font-size: 13.5px; }
+
 /* menu Więcej: ikony w równej kolumnie */
 .menu .mic { width: 28px; flex: none; text-align: center; font-size: 18px; }
 
