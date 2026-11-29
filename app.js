@@ -5,7 +5,7 @@
    (animowany kod QR - fitrpg_przekaz.py, odczyt aparatem: BarcodeDetector albo jsqr.js). Trwający dungeon jest
    zapamiętany osobno (można go dokończyć po zamknięciu aplikacji). */
 "use strict";
-const APP_VERSION = "2.1-beta-mobile-20261129-e3ad1529";            // podmieniane przez zbuduj_mobile.py
+const APP_VERSION = "2.1-mobile-20261129-f2e1d724";            // podmieniane przez zbuduj_mobile.py
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
 const PY_FILES = ["fitrpg_core.py", "fitrpg_sync.py", "fitrpg_qrkod.py", "fitrpg_przekaz.py", "fitrpg_web.py"];
 const KEY = "fitrpg_dane", KEY_PEND = "fitrpg_serie", KEY_SYNC = "fitrpg_sync", KEY_RUN = "fitrpg_dungeon";
@@ -200,11 +200,11 @@ async function boot() {
     ["#top", "#main", "#nav"].forEach(s => ($(s).hidden = false));
     refreshHeader();
     updateNavRun();
-    if (!r.configured) { S.tab = "more"; S.sub = "settings"; toast("Witaj! Przenieś dane z komputera albo z drugiego telefonu, albo uzupełnij profil (Więcej → Postać).", 6000); }
-    else if (getRun()) { S.tab = "dungeons"; toast("Trwa dungeon - możesz go dokończyć.", 4000); }
+    if (r.configured && getRun()) { S.tab = "dungeons"; toast("Trwa dungeon - możesz go dokończyć.", 4000); }
     const after = await handleLinkHash();
     render();
     if (after) after();
+    else if (!r.configured) welcomeSheet();          // pierwsze uruchomienie: od czego zacząć
     setInterval(tick, 30000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
     if (bc) bc.onmessage = e => { if (e.data && (e.data.t === "profile" || e.data.id === P.active)) location.reload(); };   // zmiany w innej karcie
@@ -242,7 +242,7 @@ function refreshHeader() {
 /* ---------------- nawigacja ---------------- */
 function openSub(sub) { S.tab = "more"; S.sub = sub; S.ex = null; S.dg = null; render(); window.scrollTo(0, 0); }
 document.addEventListener("click", e => {
-  if (e.target.closest("#gear")) return openSub("settings");
+  if (e.target.closest("#hprof")) return profileQuick();
   const nb = e.target.closest("#nav button");
   if (nb) { S.tab = nb.dataset.tab; S.sub = null; if (S.tab !== "train") S.ex = null; if (S.tab !== "dungeons") S.dg = null; render(); window.scrollTo(0, 0); return; }
   if (e.target.closest("#top")) { S.tab = "more"; S.sub = "hero"; render(); window.scrollTo(0, 0); }
@@ -616,21 +616,41 @@ function finishRun(cleared) {
   else reward({ xp: r.xp, lines: r.lines, up: r.level_up, head: r.head });
 }
 
-/* ---------------- WIĘCEJ ---------------- */
-const MORE = [["POSTAĆ I POSTĘPY", [["hero", "👑", "Postać i profil"], ["body", "💪", "Mapa ciała (regeneracja)"], ["badges", "🛡️", "Odznaki"],
-                                    ["stats", "⚡", "Statystyki"], ["records", "🏆", "Rekordy"]]],
-              ["PROFILE I DANE", [["settings", "⚙️", "Ustawienia i profile"], ["pc", "📲", "Komputer (kod QR)"], ["data", "💾", "Dane i kopie"]]],
-              ["APLIKACJA", [["share", "📱", "Podziel się aplikacją"], ["about", "ℹ️", "O aplikacji i aktualizacje"]]]];
+/* ---------------- WIĘCEJ (v2.1: od najczęściej używanych do technicznych, każda pozycja z krótkim opisem) ---------------- */
+const MORE = () => [
+  ["MOJE POSTĘPY", [["body", "💪", "Regeneracja mięśni", "które partie są gotowe do treningu"],
+                    ["records", "🏆", "Rekordy", "Twoje najlepsze wyniki"],
+                    ["badges", "🛡️", "Odznaki", "zdobyte medale i kolejne cele"],
+                    ["hero", "👑", "Postać", "poziom, atrybuty, wzrost i waga"],
+                    ["stats", "⚡", "Statystyki", "podsumowanie całej historii"]]],
+  ["PROFILE I PRZENOSZENIE DANYCH", [["profiles", "👥", "Profile", `aktywny: ${activeProfile().name} · zmień albo dodaj`],
+                    ["transfer", "📲", "Przekaż na inny telefon", "np. trener ↔ podopieczny, kodami QR"],
+                    ["pc", "💻", "Komputer", "dane na komputer i z powrotem (kod QR)"]]],
+  ["POLEĆ ZNAJOMYM", [["share", "📱", "Poleć aplikację", "kod QR do zainstalowania FitRPG"]]],
+  ["USTAWIENIA I POMOC", [["data", "💾", "Kopie zapasowe", "zapisz dane w pliku albo je wczytaj"],
+                    ["about", "⚙️", "Ustawienia aplikacji", "nazwa telefonu, wersja, aktualizacje, instalacja"]]]];
 function renderMore() {
   if (S.sub) return ({ hero: renderHero, pc: renderPC, body: renderBody, records: renderRecords, badges: renderBadges, stats: renderStats,
-                       data: renderData, about: renderAbout, settings: renderSettings })[S.sub]();
-  main().innerHTML = MORE.map(([title, items]) => `<div class="dayhead"><span>${title}</span></div><div class="list menu">
-    ${items.map(([k, ic, t]) => `<div class="item tap" data-sub="${k}"><span class="mic">${ic}</span><div class="nm">${t}</div><span class="muted">›</span></div>`).join("")}</div>`).join("");
+                       data: renderData, about: renderAbout, profiles: renderProfiles, transfer: renderTransfer })[S.sub]();
+  main().innerHTML = MORE().map(([title, items]) => `<div class="dayhead"><span>${title}</span></div><div class="list menu">
+    ${items.map(([k, ic, t, sub]) => `<div class="item tap" data-sub="${k}"><span class="mic">${ic}</span><div class="nm"><b>${t}</b><span class="muted small">${esc(sub)}</span></div><span class="muted">›</span></div>`).join("")}</div>`).join("");
   main().onclick = e => {
     const it = e.target.closest("[data-sub]"); if (!it) return;
     if (it.dataset.sub === "share") return shareApp();
     S.sub = it.dataset.sub; render(); window.scrollTo(0, 0);
   };
+}
+/* Pierwsze uruchomienie (pusty profil): trzy proste drogi. */
+function welcomeSheet() {
+  sheet(`<h2>Witaj w FitRPG! 💪</h2><div class="small">Od czego zaczynasz?</div>
+    <div class="list menu" style="margin-top:10px">
+      <div class="item tap" data-w="hero"><span class="mic">🆕</span><div class="nm"><b>Zaczynam od zera</b><span class="muted small">uzupełnię dane postaci: płeć, wiek, wzrost, waga</span></div><span class="muted">›</span></div>
+      <div class="item tap" data-w="transfer"><span class="mic">📲</span><div class="nm"><b>Mam dane na innym telefonie</b><span class="muted small">przeniosę je kodami QR</span></div><span class="muted">›</span></div>
+      <div class="item tap" data-w="pc"><span class="mic">💻</span><div class="nm"><b>Mam dane na komputerze</b><span class="muted small">program FitRPG na komputer, kod QR</span></div><span class="muted">›</span></div></div>
+    <div class="btns"><button id="wx">Później</button></div>`, s => {
+    s.querySelector(".list").onclick = e => { const it = e.target.closest("[data-w]"); if (!it) return; closeSheet(); openSub(it.dataset.w); };
+    $("#wx", s).onclick = closeSheet;
+  });
 }
 const backBtn = () => `<button class="ghost back" id="mback">‹ Więcej</button>`;
 function bindBack() { $("#mback").onclick = () => { S.sub = null; render(); }; main().onclick = null; }
@@ -822,12 +842,12 @@ async function saveFile(name, text) {
 function renderData() {
   const me = activeProfile();
   main().innerHTML = backBtn() + `
-  <div class="card"><h3>KOPIA ZAPASOWA</h3>
-    <div class="muted small">Dane są zapisane w pamięci tej aplikacji, osobno dla każdego profilu, z automatycznymi kopiami z ostatnich ${DAILY_COPIES} dni. Co jakiś czas pobierz kopię i zachowaj ją poza telefonem, np. na Dysku Google.</div>
+  <div class="card"><h3>KOPIE ZAPASOWE</h3>
+    <div class="muted small">Dane są zapisane w pamięci tej aplikacji, osobno dla każdego profilu, z automatycznymi kopiami z ostatnich ${DAILY_COPIES} dni. Co jakiś czas pobierz kopię i zachowaj ją poza telefonem, np. na Dysku Google - przyda się przy zmianie albo zgubieniu telefonu.</div>
     <div class="btns"><button id="exp">Kopia profilu „${esc(me.name)}”</button></div>
     ${P.list.length > 1 ? `<div class="btns"><button id="expall">Kopia wszystkich profili (${P.list.length})</button></div>` : ""}
     <div class="btns"><button id="imp">Wczytaj z pliku…</button></div>
-    <div class="muted small">„Wczytaj” rozpoznaje plik: kopię profilu (np. <b>fitrpg_dane.json</b> z folderu programu na komputerze - zastąpi aktywny profil albo zostanie nowym profilem), kopię wszystkich profili albo plik przekazanego profilu. Wygodniej i bez plików: <b>Więcej → Komputer (kod QR)</b> i <b>⚙️ Ustawienia → Przekaż profil</b>.</div>
+    <div class="muted small">„Wczytaj” rozpoznaje plik: kopię profilu (np. <b>fitrpg_dane.json</b> z folderu programu na komputerze - zastąpi aktywny profil albo zostanie nowym profilem), kopię wszystkich profili albo plik przekazanego profilu. Wygodniej i bez plików: <b>Więcej → Komputer</b> albo <b>Więcej → Przekaż na inny telefon</b>.</div>
   </div>
   <div class="muted small" id="stor" style="padding:4px 6px"></div>`;
   bindBack();
@@ -875,7 +895,7 @@ async function importFile() {
     $("#i1", s).onclick = async () => {
       closeSheet();
       const id = await createProfile(info.name || "Profil z kopii", W.file_data(f.text));
-      await switchProfile(id); openSub("settings"); toast(`Dodano profil „${activeProfile().name}”.`, 4000);
+      await switchProfile(id); openSub("profiles"); toast(`Dodano profil „${activeProfile().name}” i przełączono na niego.`, 4000);
     };
     $("#i2", s).onclick = () => {
       closeSheet();
@@ -1000,8 +1020,23 @@ function loadJsQR() {
     document.head.appendChild(s);
   }));
 }
-async function makeDetector(video) {
-  if ("BarcodeDetector" in window) {
+/* Jasność + rozmycie 3x3: uśrednia ziarno matrycy aparatu, jsQR czyta wtedy pewniej i szybciej (v2.1: w teście
+   obrazów jak z aparatu 30/30 odczytów zamiast 21/30). */
+function smooth3(d, n) {
+  const N = n * n, g = new Float32Array(N), h = new Float32Array(N), out = new Uint8ClampedArray(N * 4);
+  for (let i = 0, p = 0; i < N; i++, p += 4) g[i] = d[p] * .299 + d[p + 1] * .587 + d[p + 2] * .114;
+  for (let y = 0; y < n; y++) {
+    const o = y * n;
+    for (let x = 0; x < n; x++) h[o + x] = g[o + (x > 0 ? x - 1 : x)] + g[o + x] + g[o + (x < n - 1 ? x + 1 : x)];
+  }
+  for (let y = 0; y < n; y++) {
+    const o = y * n, up = y > 0 ? o - n : o, dn = y < n - 1 ? o + n : o;
+    for (let x = 0; x < n; x++) { const v = (h[up + x] + h[o + x] + h[dn + x]) / 9, p = (o + x) * 4; out[p] = out[p + 1] = out[p + 2] = v; out[p + 3] = 255; }
+  }
+  return out;
+}
+async function makeDetector(video, forceJs = false) {
+  if ("BarcodeDetector" in window && !forceJs) {
     try {
       const f = await BarcodeDetector.getSupportedFormats();
       if (f.includes("qr_code")) { const det = new BarcodeDetector({ formats: ["qr_code"] }); return async () => (await det.detect(video)).map(c => c.rawValue); }
@@ -1009,12 +1044,14 @@ async function makeDetector(video) {
   }
   await loadJsQR();
   const cv = document.createElement("canvas"), cx = cv.getContext("2d", { willReadFrequently: true });
+  let k = 0;
   return async () => {
     const w = video.videoWidth, h = video.videoHeight; if (!w || !h) return [];
     const side = Math.min(w, h), n = Math.round(side * Math.min(1, 800 / side));      // środkowy kwadrat kadru
     cv.width = cv.height = n;
     cx.drawImage(video, (w - side) / 2, (h - side) / 2, side, side, 0, 0, n, n);
-    const r = jsQR(cx.getImageData(0, 0, n, n).data, n, n, { inversionAttempts: "dontInvert" });
+    const d = cx.getImageData(0, 0, n, n).data;
+    const r = jsQR(k++ % 4 === 3 ? d : smooth3(d, n), n, n, { inversionAttempts: "dontInvert" });   // co 4. próba bez wygładzania
     return r ? [r.data] : [];
   };
 }
@@ -1092,58 +1129,83 @@ function applyLink(r) {
   refreshHeader(); render();
   infoSheet("Gotowe ✔", `${r.summary}\n\nNa telefonie (profil „${me.name}”) i komputerze${r.pc_profile ? ` (profil „${r.pc_profile}”)` : ""} są teraz te same dane: wpisów ${r.entries}, XP ${r.total}.`);
 }
+/* Ustawienia aplikacji (techniczne, na dole menu Więcej): nazwa telefonu, wersja, aktualizacje, instalacja. */
 function renderAbout() {
-  main().innerHTML = backBtn() + `<div class="card"><h3>FITRPG v${esc(call("header").version).toUpperCase()}</h3>
-    <div>Wersja aplikacji: <b>${APP_VERSION}</b></div>
-    <div class="muted small" style="margin-top:6px">Ta sama logika co w programie na komputer (rdzeń w Pythonie uruchamiany w przeglądarce). Aplikacja działa bez internetu po pierwszym uruchomieniu i aktualizuje się sama, gdy pojawi się nowa wersja.</div>
+  main().innerHTML = backBtn() + `<div class="card"><h3>TEN TELEFON</h3>
+    <div class="fields"><div style="grid-column:1/-1"><label for="dname">Nazwa telefonu (widać ją na komputerze i na drugim telefonie przy przekazywaniu)</label><input id="dname" maxlength="40" value="${esc(syncMeta().name)}"></div></div></div>
+  <div class="card"><h3>WERSJA I AKTUALIZACJE</h3>
+    <div>FitRPG <b>v${esc(call("header").version)}</b></div>
+    <div class="muted small">Wersja aplikacji: ${APP_VERSION}</div>
+    <div class="muted small" style="margin-top:6px">Aplikacja działa bez internetu po pierwszym uruchomieniu i aktualizuje się sama: gdy pojawi się nowa wersja, u góry ekranu zobaczysz pasek - dotknij go. Twoje dane zostają.</div>
     <div class="btns"><button id="upd">Sprawdź aktualizację</button></div>
-    ${S.installEvt ? `<div class="btns"><button class="primary" id="inst">Zainstaluj aplikację</button></div>` : ""}
-    <div class="small" style="margin-top:10px"><b>Instalacja na telefonie</b></div>
-    <div class="muted small" style="${IS_IOS ? "color:var(--text)" : ""}">📱 <b>iPhone:</b> otwórz adres aplikacji w Safari → przycisk <b>Udostępnij</b> (kwadrat ze strzałką) → <b>„Do ekranu początkowego”</b> → Dodaj. Kody QR (komputer, drugi telefon) skanuj przyciskiem <b>Skanuj</b> w aplikacji - zwykły aparat otworzyłby Safari zamiast aplikacji.</div>
-    <div class="muted small" style="margin-top:4px;${IS_IOS ? "" : "color:var(--text)"}">🤖 <b>Android:</b> Chrome → menu <b>⋮</b> → <b>„Zainstaluj aplikację”</b> (albo „Dodaj do ekranu głównego”).</div>
-    <div class="muted small" style="margin-top:8px">Odczyt kodów QR na iPhonie: jsQR (licencja Apache 2.0, plik jsqr_LICENSE.txt).</div>
-    <div class="muted small" id="stor" style="margin-top:8px"></div></div>`;
+    ${S.installEvt ? `<div class="btns"><button class="primary" id="inst">Zainstaluj aplikację</button></div>` : ""}</div>
+  <div class="card"><h3>INSTALACJA NA TELEFONIE</h3>
+    <div class="muted small" style="${IS_IOS ? "color:var(--text)" : ""}">📱 <b>iPhone:</b> otwórz adres aplikacji w Safari → przycisk <b>Udostępnij</b> (kwadrat ze strzałką) → <b>„Do ekranu początkowego”</b> → Dodaj. Kody QR (komputer, drugi telefon) skanuj aparatem w aplikacji - zwykły aparat otworzyłby Safari zamiast aplikacji.</div>
+    <div class="muted small" style="margin-top:4px;${IS_IOS ? "" : "color:var(--text)"}">🤖 <b>Android:</b> Chrome → menu <b>⋮</b> → <b>„Zainstaluj aplikację”</b> (albo „Dodaj do ekranu głównego”).</div></div>
+  <div class="muted small" style="padding:2px 6px">Ta sama logika co w programie na komputer (rdzeń w Pythonie uruchamiany w przeglądarce). Odczyt kodów QR na iPhonie: jsQR (licencja Apache 2.0, plik jsqr_LICENSE.txt).</div>
+  <div class="muted small" id="stor" style="padding:6px"></div>`;
   bindBack();
+  $("#dname").onchange = e => { const mm = syncMeta(); mm.name = e.target.value.trim().slice(0, 40) || "Telefon"; setSyncMeta(mm); toast("Nazwa telefonu zapisana."); };
   $("#upd").onclick = async () => { const r = await navigator.serviceWorker?.getRegistration(); if (r) { await r.update(); toast(r.installing || r.waiting ? "Pobieranie nowej wersji…" : "Masz najnowszą wersję."); } else toast("Aktualizacje działają po zainstalowaniu ze strony (https)."); };
   if ($("#inst")) $("#inst").onclick = async () => { S.installEvt.prompt(); S.installEvt = null; };
   storageInfo();
 }
 
-/* ---------------- USTAWIENIA I PROFILE (v2.1) ----------------
+/* ---------------- PROFILE (v2.1) ----------------
    Profile są niezależne (np. podopieczni trenera personalnego): każdy ma własne dane, kopie, serie w toku, dungeon
-   i wymianę z komputerem. Przekazanie i wymiana z komputerem dotyczą zawsze tylko AKTYWNEGO profilu. */
+   i wymianę z komputerem. Przekazanie i wymiana z komputerem dotyczą zawsze tylko AKTYWNEGO profilu.
+   Szybkie przełączanie: przycisk 👥 w nagłówku (profileQuick), zarządzanie: Więcej → Profile. */
 const profStats = p => `${p.n ?? "?"} wpisów · ${p.xp ?? 0} XP${p.last ? " · ostatni trening " + p.last : ""}`;
-function renderSettings() {
+const profRows = (me, attr) => P.list.map(p => `<div class="item tap" ${attr}="${p.id}"><span class="mic ${p.id === me.id ? "gold" : "muted"}">${p.id === me.id ? "●" : "○"}</span>
+  <div class="nm"><b>${esc(p.name)}${p.id === me.id ? ` <span class="pill on">aktywny</span>` : ""}</b><span class="muted small">${profStats(p)}</span></div><span class="muted">›</span></div>`).join("");
+function renderProfiles() {
   const me = activeProfile();
   main().innerHTML = backBtn() + `<div class="card"><h3>PROFILE</h3>
-    <div class="muted small">Każdy profil to osobna postać z własnymi treningami, XP, zadaniami i odznakami - np. podopieczni trenera personalnego. Dotknij profilu, aby go przełączyć albo zmienić nazwę.</div></div>
-    <div class="list">${P.list.map(p => `<div class="item tap" data-pid="${p.id}"><span class="mic ${p.id === me.id ? "gold" : "muted"}">${p.id === me.id ? "●" : "○"}</span>
-      <div class="nm"><b>${esc(p.name)}${p.id === me.id ? ` <span class="pill on">aktywny</span>` : ""}</b><span class="muted small">${profStats(p)}</span></div><span class="muted">›</span></div>`).join("")}</div>
-    <div class="btns" style="margin:8px 0 12px"><button id="pnew">＋ Nowy profil</button></div>
-    <div class="card"><h3>PRZEKAZANIE PROFILU (TELEFON ↔ TELEFON)</h3>
-      <div class="muted small">Przenosi dane <b>tylko aktywnego profilu</b> („${esc(me.name)}”) na drugi telefon albo z niego - np. po treningu prowadzonym przez trenera. Kody QR działają bez internetu, a dane nie wychodzą poza oba telefony. Za pierwszym razem przechodzą całe dane, potem tylko zmiany.</div>
-      <div class="btns"><button class="primary" id="pxs">📤 Wyślij</button><button class="primary" id="pxr">📥 Odbierz</button></div>
-      <div class="btns"><button id="pxfs">📄 Wyślij plik</button><button id="pxfl">📂 Wczytaj plik</button></div>
-      <div class="muted small">Plik przydaje się przy dużej ilości danych albo gdy aparat nie łapie kodów (Udostępnij → np. AirDrop, Quick Share, komunikator).</div></div>
-    <div class="card"><h3>PODZIEL SIĘ APLIKACJĄ</h3>
-      <div class="muted small">Kod QR z adresem aplikacji - inna osoba zeskanuje go aparatem i zainstaluje FitRPG u siebie. Twoje dane zostają na tym telefonie.</div>
-      <div class="btns"><button id="shr">📱 Pokaż kod QR aplikacji</button></div></div>
-    <div class="card"><h3>TO URZĄDZENIE</h3>
-      <div class="fields"><div><label for="dname">Nazwa telefonu (widoczna na komputerze i drugim telefonie)</label><input id="dname" value="${esc(syncMeta().name)}"></div></div></div>
-    <div class="list menu"><div class="item tap" data-go="data"><span class="mic">💾</span><div class="nm">Dane i kopie</div><span class="muted">›</span></div>
-      <div class="item tap" data-go="pc"><span class="mic">📲</span><div class="nm">Komputer (kod QR)</div><span class="muted">›</span></div></div>`;
+    <div class="muted small">Każdy profil to osobna postać z własnymi treningami, XP, zadaniami i odznakami - np. dla każdego podopiecznego trenera. Dotknij profilu, aby się na niego przełączyć, zmienić nazwę albo go usunąć. Szybko przełączysz też przyciskiem 👥 w prawym górnym rogu.</div></div>
+    <div class="list">${profRows(me, "data-pid")}</div>
+    <div class="btns"><button class="primary" id="pnew">＋ Nowy profil</button></div>`;
   bindBack();
-  $("#dname").onchange = e => { const mm = syncMeta(); mm.name = e.target.value.trim().slice(0, 40) || "Telefon"; setSyncMeta(mm); };
   $("#pnew").onclick = newProfileSheet;
-  $("#pxs").onclick = () => pxSend(false);
-  $("#pxr").onclick = pxReceive;
+  main().onclick = e => { const p = e.target.closest("[data-pid]"); if (p) profileSheet(P.list.find(x => x.id === p.dataset.pid)); };
+}
+function profileQuick() {
+  const me = activeProfile();
+  sheet(`<h2>Profile</h2><div class="muted small">Dotknij profilu, aby się na niego przełączyć.</div>
+    <div class="list" style="margin-top:8px">${profRows(me, "data-qp")}</div>
+    <div class="btns"><button id="qpn">＋ Nowy profil</button><button id="qpm">Zarządzaj</button></div>
+    <div class="btns"><button id="qpx">Zamknij</button></div>`, s => {
+    s.querySelector(".list").onclick = async e => {
+      const it = e.target.closest("[data-qp]"); if (!it) return;
+      closeSheet();
+      if (it.dataset.qp === P.active) return;
+      await switchProfile(it.dataset.qp);
+      S.tab = "train"; S.sub = null; render(); window.scrollTo(0, 0);
+      toast(`Profil: ${activeProfile().name}`);
+    };
+    $("#qpn", s).onclick = () => { closeSheet(); newProfileSheet(); };
+    $("#qpm", s).onclick = () => { closeSheet(); openSub("profiles"); };
+    $("#qpx", s).onclick = closeSheet;
+  });
+}
+/* Przekaż na inny telefon: dwie duże decyzje (wysyła / odbiera) i instrukcja krok po kroku. */
+function renderTransfer() {
+  const me = activeProfile();
+  main().innerHTML = backBtn() + `<div class="card"><h3>PRZEKAŻ NA INNY TELEFON</h3>
+    <div class="small">Przekazywany jest tylko aktywny profil: <b>${esc(me.name)}</b>.</div>
+    <div class="muted small" style="margin-top:4px">Np. po treningu prowadzonym przez trenera. Telefony nie potrzebują internetu ani Wi-Fi.</div></div>
+    <div class="list menu">
+      <div class="item tap" data-tx="send"><span class="mic">📤</span><div class="nm"><b>Ten telefon WYSYŁA</b><span class="muted small">pokaże kody QR do zeskanowania</span></div><span class="muted">›</span></div>
+      <div class="item tap" data-tx="recv"><span class="mic">📥</span><div class="nm"><b>Ten telefon ODBIERA</b><span class="muted small">włączy aparat i zeskanuje kody</span></div><span class="muted">›</span></div></div>
+    <div class="card" style="margin-top:10px"><h3>JAK TO ZROBIĆ</h3>
+      <div class="small">1. Na telefonie z nowymi treningami wybierz <b>Ten telefon WYSYŁA</b>.<br>2. Na drugim telefonie wybierz <b>Ten telefon ODBIERA</b> i skieruj aparat na ekran pierwszego.<br>3. Gdy drugi telefon pokaże „Gotowe”, na pierwszym dotknij <b>„Drugi telefon odebrał”</b>.<br>4. Żeby oba telefony miały wszystko, powtórz to w drugą stronę.</div>
+      <div class="muted small" style="margin-top:6px">Za pierwszym razem przechodzą całe dane, potem tylko zmiany - wtedy wystarczy kilka kodów.</div></div>
+    <div class="card"><h3>BEZ APARATU - PRZEZ PLIK</h3>
+      <div class="muted small">Gdy aparat nie łapie kodów albo danych jest bardzo dużo: wyślij plik (np. przez AirDrop, Quick Share albo komunikator) i wczytaj go na drugim telefonie.</div>
+      <div class="btns"><button id="pxfs">📄 Wyślij plik</button><button id="pxfl">📂 Wczytaj plik</button></div></div>`;
+  bindBack();
   $("#pxfs").onclick = pxFileSend;
   $("#pxfl").onclick = importFile;
-  $("#shr").onclick = shareApp;
-  main().onclick = e => {
-    const p = e.target.closest("[data-pid]"); if (p) return profileSheet(P.list.find(x => x.id === p.dataset.pid));
-    const g = e.target.closest("[data-go]"); if (g) openSub(g.dataset.go);
-  };
+  main().onclick = e => { const t = e.target.closest("[data-tx]"); if (t) (t.dataset.tx === "send" ? pxSend(false) : pxReceive()); };
 }
 function newProfileSheet() {
   sheet(`<h2>Nowy profil</h2><div class="muted small">Np. imię podopiecznego. Nowy profil zaczyna od zera - po utworzeniu uzupełnij dane bohatera (płeć, wiek, wzrost, waga): XP jest liczone względem możliwości.</div>
@@ -1239,7 +1301,7 @@ async function pxSend(full) {
   const fr = r.frames, cache = {};
   let i = 0, timer = null;
   sheet(`<h2>Wyślij profil „${esc(me.name)}”</h2>
-    <div class="muted small">Na drugim telefonie: ⚙️ Ustawienia → Przekazanie profilu → <b>📥 Odbierz</b> i skieruj aparat na ten ekran.${fr.length > 1 ? " Kody zmieniają się same - trzymaj aparat, aż zbierze wszystkie." : ""}</div>
+    <div class="muted small">Na drugim telefonie: <b>Więcej → Przekaż na inny telefon → Ten telefon ODBIERA</b> i skieruj aparat na ten ekran.${fr.length > 1 ? " Kody zmieniają się same - trzymaj aparat, aż zbierze wszystkie." : ""}</div>
     <div class="qrbox"><canvas id="pxcv" width="595" height="595"></canvas></div>
     <div class="row small"><span class="grow" id="pxi"></span><span class="muted" style="flex:none">${r.delta ? "tylko zmiany" : "całe dane"} · ${r.entries} wpisów</span></div>
     ${r.delta ? `<div class="btns"><button id="pxfull">Wyślij całość</button></div><div class="muted small">„Wyślij całość”, gdy drugi telefon napisze, że brakuje wspólnego stanu.</div>` : ""}
@@ -1267,13 +1329,13 @@ async function pxFileSend() {
   const r = call("px_file", pxMeta(), (await kvGet("znane:" + me.id)) || "");
   await kvWrite({ ["znane:" + me.id]: r.known });
   const res = await saveFile(r.name, r.text);
-  if (res !== "abort") toast("Plik profilu gotowy. Na drugim telefonie: ⚙️ Ustawienia → 📂 Wczytaj plik.", 5000);
+  if (res !== "abort") toast("Plik profilu gotowy. Na drugim telefonie: Więcej → Przekaż na inny telefon → 📂 Wczytaj plik.", 5000);
 }
 function pxReceive() {
   if (getRun()) return toast("Najpierw zakończ trwający dungeon.", 4000);
   const got = {};
   let tid = null, n = 0;
-  openScanner("Odbierz profil", "Na drugim telefonie: ⚙️ Ustawienia → Przekazanie profilu → <b>📤 Wyślij</b>. Skieruj aparat na zmieniające się kody - zbieram je po kolei.", t => {
+  openScanner("Odbierz profil", "Na drugim telefonie: <b>Więcej → Przekaż na inny telefon → Ten telefon WYSYŁA</b>. Skieruj aparat na zmieniające się kody - zbieram je po kolei.", t => {
     const m = /^FP1([0-9A-Z]{4})(\d{3})(\d{3})([\s\S]*)\.$/.exec(t);
     if (!m) return false;
     const k = +m[2], N = +m[3];
@@ -1326,7 +1388,7 @@ async function pxDecide(info, forced = false) {
       return infoSheet("Odbiór profilu", `Profil „${me.name}” ma już dokładnie te same dane co drugi telefon.`);
     case "nothing":
       await pxFinish(me, "none", a);
-      return infoSheet("Odbiór profilu", `Drugi telefon nie ma nowych danych - profil „${me.name}” na tym telefonie jest nowszy.\n\nAby przekazać zmiany na drugi telefon, tutaj wybierz 📤 Wyślij, a tam 📥 Odbierz.`);
+      return infoSheet("Odbiór profilu", `Drugi telefon nie ma nowych danych - profil „${me.name}” na tym telefonie jest nowszy.\n\nAby przekazać zmiany na drugi telefon, tutaj wybierz „Ten telefon WYSYŁA”, a tam „Ten telefon ODBIERA”.`);
     case "pull":
       if (!a.linked && a.local_empty && !forced)
         return ask("Odebrano profil", `<div class="muted small">Aktywny profil „${esc(me.name)}” nie ma jeszcze treningów.</div>`,

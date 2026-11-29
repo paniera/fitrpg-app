@@ -66,7 +66,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 APP_VERSION = "2.1"
-APP_VERSION_NAME = "2.1 Beta"         # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
+APP_VERSION_NAME = "2.1"         # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
 GREEN = "#4fd88a"            # kolor komunikatu o wykonanym zadaniu (paleta interfejsu: fitrpg.py)
 APP_TITLE = f"FitRPG v{APP_VERSION_NAME} - trening jako gra RPG (telefon + komputer)"
 BASE_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent

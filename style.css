@@ -94,8 +94,10 @@ pre.txt { white-space: pre-wrap; font: inherit; margin: 0; }
 .card.backup { border-left: 5px solid var(--gold); background: #211d12; }
 .card.backup .row button { padding: 9px 8px; font-size: 13.5px; }
 
-/* menu Więcej: ikony w równej kolumnie */
+/* menu Więcej: ikony w równej kolumnie; pozycje z krótkim opisem (v2.1) niższe */
 .menu .mic { width: 28px; flex: none; text-align: center; font-size: 18px; }
+.menu .item:has(.nm span) { padding-top: 10px; padding-bottom: 10px; }
+.menu .nm span { display: block; margin-top: 1px; }
 
 /* platyna: opalizujący napis (jak pasy na medalu) - wyraźnie inna niż srebro */
 .plat { background: linear-gradient(90deg, #e4a3ff, #86b6ff 50%, #6ee0b2); -webkit-background-clip: text; background-clip: text; color: transparent !important; }
