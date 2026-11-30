@@ -5,7 +5,7 @@
    (animowany kod QR - fitrpg_przekaz.py, odczyt aparatem: BarcodeDetector albo jsqr.js). Trwający dungeon jest
    zapamiętany osobno (można go dokończyć po zamknięciu aplikacji). */
 "use strict";
-const APP_VERSION = "2.2-beta-mobile-20261130-f90936d3";            // podmieniane przez zbuduj_mobile.py
+const APP_VERSION = "2.2-mobile-20261130-2d0397c3";            // podmieniane przez zbuduj_mobile.py
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
 const PY_FILES = ["fitrpg_core.py", "fitrpg_sync.py", "fitrpg_qrkod.py", "fitrpg_przekaz.py", "fitrpg_web.py"];
 const KEY = "fitrpg_dane", KEY_PEND = "fitrpg_serie", KEY_SYNC = "fitrpg_sync", KEY_RUN = "fitrpg_dungeon";
@@ -866,7 +866,7 @@ function renderMore() {
 /* v2.1.1: samoocena sprawności (1-5) - trudność pierwszych zadań, póki aplikacja nie pozna Twoich wyników. */
 function fitnessSheet(onDone) {
   const T = call("profile").fit_texts;
-  sheet(`<h2>Jak oceniasz swoją sprawność?</h2><div class="muted small">Dzięki temu pierwsze zadania nie będą za trudne ani za łatwe. Po kilkunastu treningach aplikacja sama dopasuje je do Twoich wyników. Zmienisz to w Więcej → Postać.</div>
+  sheet(`<h2>Jak oceniasz swoją sprawność?</h2><div class="muted small">Dzięki temu pierwsze zadania nie będą za trudne ani za łatwe. Wybierasz raz - po kilkunastu treningach aplikacja sama dopasuje zadania do Twoich wyników.</div>
     <div class="list menu" style="margin-top:10px">${T.map((t, k) => `<div class="item tap" data-fit="${k + 1}"><span class="mic"><b>${k + 1}</b></span><div class="nm"><b>${esc(t)}</b></div><span class="muted">›</span></div>`).join("")}</div>`, s => {
     s.querySelector(".list").onclick = e => {
       const it = e.target.closest("[data-fit]"); if (!it) return;
@@ -910,8 +910,6 @@ function renderHero() {
       <div><label>Waga (kg)</label><input id="p_weight" inputmode="decimal" value="${esc(f.weight)}"></div>
       <div><label>Tłuszcz % (opcj.)</label><input id="p_bodyfat" inputmode="decimal" value="${esc(f.bodyfat)}"></div>
       <div><label>Mięśnie % (opcj.)</label><input id="p_muscle" inputmode="decimal" value="${esc(f.muscle)}"></div>
-      ${p.trainings < p.fit_fade ? `<div style="grid-column:1/-1"><label for="p_fitness">Twoja sprawność (samoocena)</label><select id="p_fitness">${p.fit_texts.map((t, k) => `<option value="${k + 1}" ${f.fitness === k + 1 ? "selected" : ""}>${k + 1} – ${esc(t)}</option>`).join("")}</select>
-        <div class="muted small" style="margin-top:3px">Dopasowuje trudność pierwszych zadań. Po kilkunastu treningach zadania zależą już tylko od Twoich wyników.</div></div>` : ""}
     </div>
     <button class="primary wide" id="psave">Zapisz profil</button>
     <div class="muted small" style="margin-top:8px">${esc(p.refs)}</div>
@@ -923,7 +921,7 @@ function renderHero() {
   </div>`;
   bindBack();
   $("#psave").onclick = () => {
-    const v = {}; ["name", "sex", "age", "height", "weight", "bodyfat", "muscle", "fitness"].forEach(k => { if ($("#p_" + k)) v[k] = $("#p_" + k).value; });
+    const v = {}; ["name", "sex", "age", "height", "weight", "bodyfat", "muscle"].forEach(k => (v[k] = $("#p_" + k).value));   // v2.2: samoocena tylko przy starcie
     const r = call("save_profile", JSON.stringify(v));
     if (!r.ok) return toast(r.error, 5000);
     toast("Profil zapisany."); refreshHeader(); renderHero();
