@@ -264,6 +264,12 @@ def merge3(base, local, remote, today=None):
             rep["profile"] = True
     wl = {(w["date"], float(w["weight"])) for w in M.get("weight_log", []) + local.get("weight_log", [])}
     M["weight_log"] = [{"date": d_, "weight": w_} for d_, w_ in sorted(wl)]
+    # v2.2: notatnik profilu - zmiana z tego urządzenia wygrywa, gdy drugie go nie zmieniało albo zmiana tutaj jest nowsza
+    ln, rn, bn = local.get("notes"), M.get("notes"), B.get("notes")
+    if isinstance(ln, dict) and ln != bn and ln != rn:
+        if not isinstance(rn, dict) or (base is not None and rn == bn) or ln.get("updated", "") > rn.get("updated", ""):
+            M["notes"] = copy.deepcopy(ln)
+            rep["notes"] = True
     # 4. ulubione ćwiczenia i dungeony
     M["favorites"] = _merge_list(B.get("favorites", []), local.get("favorites", []), M.get("favorites", []))
     ld, md, bd = local.get("dungeons", {}), M.setdefault("dungeons", {"runs": {}, "records": {}, "favs": []}), \
@@ -493,4 +499,6 @@ def merge_summary(rep):
         L.append(f"Pominięte nagrody (już odebrane albo warunek niespełniony po połączeniu): {len(rep['skipped'])}")
     if rep["profile"]:
         L.append("Profil: zachowano nowszą zmianę z tego urządzenia")
+    if rep.get("notes"):
+        L.append("Notatnik: zachowano nowszą wersję z tego urządzenia")
     return "\n".join(L)

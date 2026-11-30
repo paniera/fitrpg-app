@@ -65,8 +65,10 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-APP_VERSION = "2.1.1"
-APP_VERSION_NAME = "2.1.1"         # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
+APP_VERSION = "2.2"
+APP_VERSION_NAME = "2.2 Beta"      # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
+MAX_PROFILES = 3                   # v2.2: limit profili (telefon i komputer) - przygotowanie pod wersję Pro
+NOTES_MAX = 20000                  # v2.2: maks. długość notatnika profilu (znaki)
 GREEN = "#4fd88a"            # kolor komunikatu o wykonanym zadaniu (paleta interfejsu: fitrpg.py)
 APP_TITLE = f"FitRPG v{APP_VERSION_NAME} - trening jako gra RPG (telefon + komputer)"
 BASE_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent

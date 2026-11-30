@@ -148,7 +148,26 @@ def _progress():
 # --------------------------------------------------------------------------------------
 def filters():
     return _j(dict(partia=C.PARTIE, sprzet=C.F_SPRZET, gatunek=C.F_GATUNKI, miejsce=C.MIEJSCA, obc=C.OBCIAZENIE,
-                   poziom=list(C.POZIOMY.values()), sorts=C.EX_SORTS, tiers=[list(t) for t in C.TIERS]))
+                   poziom=list(C.POZIOMY.values()), sorts=C.EX_SORTS, tiers=[list(t) for t in C.TIERS],
+                   max_profiles=C.MAX_PROFILES, notes_max=C.NOTES_MAX))           # v2.2: limit profili, notatnik
+
+
+# --------------------------------------------------------------------------------------
+#  NOTATNIK PROFILU (v2.2) - w danych profilu: przechodzi z profilem (komputer, drugi telefon, kopie)
+# --------------------------------------------------------------------------------------
+def notes():
+    n = _d().get("notes") or {}
+    return _j(dict(text=str(n.get("text") or ""), updated=str(n.get("updated") or "")))
+
+
+def save_notes(text):
+    """Autozapis notatnika (wywoływany po chwili od ostatniej zmiany). Nie wpływa na XP ani nic innego w grze."""
+    d, text = _d(), str(text or "")[:C.NOTES_MAX]
+    if str((d.get("notes") or {}).get("text") or "") == text:
+        return _j(dict(ok=True, changed=False, updated=(d.get("notes") or {}).get("updated", "")))
+    d["notes"] = {"text": text, "updated": datetime.now().isoformat(timespec="seconds")}
+    S["store"].save()
+    return _j(dict(ok=True, changed=True, updated=d["notes"]["updated"]))
 
 
 def exercises(query_json):

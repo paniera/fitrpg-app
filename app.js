@@ -5,7 +5,7 @@
    (animowany kod QR - fitrpg_przekaz.py, odczyt aparatem: BarcodeDetector albo jsqr.js). Trwający dungeon jest
    zapamiętany osobno (można go dokończyć po zamknięciu aplikacji). */
 "use strict";
-const APP_VERSION = "2.1.1-mobile-20261130-aeafd55b";            // podmieniane przez zbuduj_mobile.py
+const APP_VERSION = "2.2-beta-mobile-20261130-f90936d3";            // podmieniane przez zbuduj_mobile.py
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
 const PY_FILES = ["fitrpg_core.py", "fitrpg_sync.py", "fitrpg_qrkod.py", "fitrpg_przekaz.py", "fitrpg_web.py"];
 const KEY = "fitrpg_dane", KEY_PEND = "fitrpg_serie", KEY_SYNC = "fitrpg_sync", KEY_RUN = "fitrpg_dungeon";
@@ -13,6 +13,8 @@ const KEY_LINK = "fitrpg_komputer", KEY_LINK_PEND = "fitrpg_komputer_wymiana";  
 const KEY_BACKUP = "fitrpg_kopia_pobrana", KEY_SNOOZE = "fitrpg_kopia_przypomnij";   // przypomnienie o kopii (v2.0)
 const PROFILE_KEYS = [KEY_PEND, KEY_RUN, KEY_LINK, KEY_BACKUP, KEY_SNOOZE];        // v2.1: osobno dla każdego profilu
 const BACKUP_DAYS = 7, DAILY_COPIES = 5;
+const SUPPORT_URL = "";              // v2.2: link do wsparcia twórcy (np. buycoffee.to) - pusty = „funkcja jeszcze niedostępna”
+const KEY_SW_DELAY = "fitrpg_stoper_opoznienie";                                // stoper: ostatnio wybrane opóźnienie startu
 const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const FORCE_NAV = localStorage.getItem("fitrpg_test_przekierowanie") === "1";    // test: zawsze przez przekierowanie
 
@@ -137,6 +139,7 @@ async function migrateLegacy() {
 }
 async function switchProfile(id) {
   if (!P.list.some(p => p.id === id)) return;
+  notesFlush();                                     // notatnik zapisuje się jeszcze w dotychczasowym profilu
   if (id !== P.active) {
     await S.saving;                                // zapis bieżącego profilu skończony
     const json = (await kvGet("dane:" + id)) || "";
@@ -321,6 +324,7 @@ document.addEventListener("click", e => {
   if (e.target.closest("#top")) { S.tab = "more"; S.sub = "hero"; render(); window.scrollTo(0, 0); }
 });
 function render() {
+  notesFlush();                                       // v2.2: niezapisany jeszcze notatnik - zapis przed zmianą ekranu
   clearInterval(S.timer);
   main().onclick = null;
   document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === S.tab));
@@ -429,6 +433,7 @@ function renderExercise() {
     <div class="muted small">${esc(x.hint)}</div>
     <div class="fields">${x.fields.map(f => `<div><label for="f_${f.key}">${esc(f.label)}</label>
       <input id="f_${f.key}" inputmode="${tfield(f.key) ? "text" : "decimal"}" autocomplete="off" value="${esc(pre[f.key] ?? "")}"></div>`).join("")}</div>
+    ${x.fields.some(f => f.key === "t") ? `<button class="wide sw-open" id="swopen">⏱ Stoper – zmierz czas</button>` : ""}
     <div class="row"><button class="primary" id="add">＋ Dodaj serie</button>
       <input type="date" id="exdate" value="${S.date || today()}" max="${today()}" style="flex:none;width:auto"></div>
   </div>
@@ -438,6 +443,7 @@ function renderExercise() {
   $("#back").onclick = () => { S.ex = null; render(); };
   $("#fav").onclick = () => { call("toggle_fav", x.id); renderExercise(); };
   $("#add").onclick = () => addSets(x);
+  if ($("#swopen")) $("#swopen").onclick = () => betaInfo("stoper", "Stoper", () => stopwatchSheet(sec => { $("#f_t").value = fmtTime(sec); }));
   $("#exdate").onchange = e => { S.date = e.target.value; updateSets(); };
   main().querySelectorAll(".fields input").forEach(i => i.addEventListener("keydown", e => { if (e.key === "Enter") addSets(x); }));
   $("#sets").onclick = e => { const b = e.target.closest("[data-del]"); if (b) { S.pending[S.ex].splice(+b.dataset.del, 1); savePending(); updateSets(); } };
@@ -708,9 +714,132 @@ function finishRun(cleared) {
   else reward({ xp: r.xp, lines: r.lines, up: r.level_up, head: r.head });
 }
 
+/* ---------------- WERSJA BETA: informacja przy nowych funkcjach (stała zasada od v2.2) ----------------
+   W wersji z „Beta” w nazwie nowa funkcja przy pierwszym wejściu mówi, że jest eksperymentalna. W pełnej wersji
+   (bez „Beta”) okienko nie pojawia się wcale - bez zmian w kodzie. */
+function betaInfo(key, label, then) {
+  const ver = String(call("header").version || ""), flag = `fitrpg_beta_info:${ver}:${key}`;
+  if (!/beta/i.test(ver) || localStorage.getItem(flag)) return then && then();
+  sheet(`<h2>🧪 Funkcja eksperymentalna</h2>
+    <div class="small">„${esc(label)}” to nowość w wersji testowej <b>${esc(ver)}</b>. Może jeszcze nie działać zgodnie z założeniami.</div>
+    <div class="muted small" style="margin-top:8px">Jeśli wolisz pewne działanie, poczekaj na pełną wersję. Jeśli coś działa nie tak, daj znać twórcy aplikacji.</div>
+    <div class="btns"><button class="primary" id="bok">Rozumiem</button></div>`, s => {
+    $("#bok", s).onclick = () => { localStorage.setItem(flag, "1"); closeSheet(); if (then) then(); };
+  });
+}
+
+/* ---------------- STOPER (v2.2) ----------------
+   Przy ćwiczeniach na czas: start (opcjonalnie po odliczaniu 2-10 s, żeby zdążyć się ustawić), stop i wpisanie czasu
+   do pola serii. Czas liczony z zegara (dokładny także przy wygaszonym ekranie); ekran nie gaśnie w trakcie. */
+let swAudio = null;
+function swBeep(freq = 880, ms = 120) {
+  try {
+    swAudio = swAudio || new (window.AudioContext || window.webkitAudioContext)();
+    const o = swAudio.createOscillator(), g = swAudio.createGain();
+    o.frequency.value = freq; g.gain.value = .15; o.connect(g); g.connect(swAudio.destination);
+    o.start(); o.stop(swAudio.currentTime + ms / 1000);
+  } catch (e) { /* bez dźwięku */ }
+}
+function stopwatchSheet(onUse) {
+  const delay = +(localStorage.getItem(KEY_SW_DELAY) || 0);
+  const W_ = { st: "idle", t0: 0, el: 0, go: 0, timer: null, lock: null, last: -1 };
+  sheet(`<h2>⏱ Stoper</h2>
+    <div class="sw-big" id="swt">0:00.0</div>
+    <div class="sw-info muted small" id="swi">Gotowy do startu</div>
+    <div class="row" style="margin-top:10px"><label for="swd" class="small muted" style="flex:none">Opóźnienie startu</label>
+      <select id="swd">${[0, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(v => `<option value="${v}" ${v === delay ? "selected" : ""}>${v ? v + " s" : "bez opóźnienia"}</option>`).join("")}</select></div>
+    <div class="btns"><button class="primary sw-main" id="swgo">Start</button></div>
+    <div class="btns" id="swafter" hidden><button class="primary" id="swuse">✔ Wpisz czas do serii</button><button id="swreset">Od nowa</button></div>
+    <div class="btns"><button id="swx">Zamknij</button></div>`, s => {
+    const T = $("#swt", s), I = $("#swi", s), GO = $("#swgo", s), AF = $("#swafter", s);
+    const fmt = sec => { const m = Math.floor(sec / 60), r = sec - m * 60; return `${m}:${r < 10 ? "0" : ""}${r.toFixed(1)}`; };
+    const stopTimer = () => { clearInterval(W_.timer); W_.timer = null; if (W_.lock) { W_.lock.release().catch(() => {}); W_.lock = null; } };
+    const tick = () => {
+      const now = Date.now();
+      if (W_.st === "count") {
+        const left = Math.ceil((W_.go - now) / 1000);
+        if (left !== W_.last) { W_.last = left; if (left > 0 && left <= 3) { swBeep(660, 90); if (navigator.vibrate) navigator.vibrate(40); } }
+        if (now >= W_.go) { W_.st = "run"; W_.t0 = W_.go; swBeep(1100, 300); if (navigator.vibrate) navigator.vibrate(200); I.textContent = "Mierzę czas…"; GO.textContent = "Stop"; GO.className = "danger sw-main"; }
+        else { T.textContent = String(left); I.textContent = "Start za… (ustaw się)"; }
+      }
+      if (W_.st === "run") T.textContent = fmt((now - W_.t0) / 1000);
+    };
+    const start = async () => {
+      const d = +$("#swd", s).value; localStorage.setItem(KEY_SW_DELAY, String(d));
+      swBeep(0, 1);                                   // odblokowanie dźwięku (dotknięcie)
+      W_.lock = await wakeLock();
+      AF.hidden = true; W_.last = -1;
+      if (d > 0) { W_.st = "count"; W_.go = Date.now() + d * 1000; GO.textContent = "Anuluj odliczanie"; GO.className = "sw-main"; }
+      else { W_.st = "run"; W_.t0 = Date.now(); GO.textContent = "Stop"; GO.className = "danger sw-main"; I.textContent = "Mierzę czas…"; if (navigator.vibrate) navigator.vibrate(80); }
+      W_.timer = setInterval(tick, 100); tick();
+    };
+    const stop = () => {
+      if (W_.st === "count") { stopTimer(); W_.st = "idle"; T.textContent = "0:00.0"; I.textContent = "Odliczanie przerwane"; GO.textContent = "Start"; GO.className = "primary sw-main"; return; }
+      W_.el = (Date.now() - W_.t0) / 1000; stopTimer(); W_.st = "done";
+      T.textContent = fmt(W_.el); I.textContent = `Wynik: ${fmtTime(W_.el)} (do serii trafi w pełnych sekundach)`;
+      GO.hidden = true; AF.hidden = false; if (navigator.vibrate) navigator.vibrate([60, 60, 60]);
+    };
+    GO.onclick = () => (W_.st === "idle" ? start() : stop());
+    $("#swreset", s).onclick = () => { W_.st = "idle"; T.textContent = "0:00.0"; I.textContent = "Gotowy do startu"; GO.hidden = false; GO.textContent = "Start"; GO.className = "primary sw-main"; AF.hidden = true; };
+    $("#swuse", s).onclick = () => { const sec = Math.round(W_.el); closeSheet(); if (onUse) onUse(sec); toast(`Czas ${fmtTime(sec)} wpisany - dodaj serię.`); };
+    $("#swx", s).onclick = closeSheet;
+    S.onClose = stopTimer;
+  });
+}
+
+/* ---------------- NOTATNIK (v2.2) ----------------
+   Jeden notatnik na profil, zapisuje się sam chwilę po każdej zmianie (i przy wyjściu z ekranu). Jest w danych
+   profilu, więc przechodzi z profilem na komputer, drugi telefon i do kopii. Nie wpływa na XP ani nic innego. */
+function notesFlush() {
+  if (!S.noteDirty) return;
+  clearTimeout(S.noteTimer); S.noteDirty = false;
+  const ta = $("#notes"); if (!ta) return;
+  const r = call("save_notes", ta.value);
+  const st = $("#nstat"); if (st && r.updated) st.textContent = "Zapisano automatycznie · " + r.updated.slice(0, 16).replace("T", " ");
+}
+function renderNotes() {
+  const n = call("notes"), max = S.filters.notes_max;
+  main().innerHTML = backBtn() + `<div class="card"><h3>📝 NOTATNIK</h3>
+    <div class="muted small">Miejsce na drobne rzeczy: plan na jutro, ustawienia maszyn, uwagi trenera… Zapisuje się samo i należy do profilu „${esc(activeProfile().name)}”.</div>
+    <textarea id="notes" class="notes" maxlength="${max}" placeholder="Napisz coś…">${esc(n.text)}</textarea>
+    <div class="row small"><span class="muted grow" id="nstat">${n.updated ? "Zapisano automatycznie · " + esc(n.updated.slice(0, 16).replace("T", " ")) : "Notatnik jest pusty"}</span><span class="muted" style="flex:none" id="ncnt">${n.text.length} / ${max}</span></div></div>`;
+  bindBack();
+  const ta = $("#notes");
+  ta.oninput = () => {
+    S.noteDirty = true; $("#nstat").textContent = "Zapisywanie…"; $("#ncnt").textContent = `${ta.value.length} / ${max}`;
+    clearTimeout(S.noteTimer); S.noteTimer = setTimeout(notesFlush, 700);
+  };
+  ta.onblur = notesFlush;
+  betaInfo("notatnik", "Notatnik");
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) notesFlush(); });
+
+/* ---------------- WESPRZYJ TWÓRCĘ (v2.2) ----------------
+   Gdy będzie link (SUPPORT_URL), przycisk otworzy stronę wsparcia. Uwaga na przyszłość: w aplikacji ze Sklepu Play
+   linki do płatności poza Google podlegają zasadom płatności - tam przycisk najlepiej ukryć (PLAN_SKLEP_PLAY_I_PRO.md). */
+function supportSheet() {
+  if (SUPPORT_URL) return sheet(`<h2>❤️ Wesprzyj twórcę</h2><div class="small">FitRPG jest darmowe i bez reklam. Jeśli chcesz, możesz wesprzeć jego rozwój - dziękuję!</div>
+    <div class="btns"><button class="primary" id="sgo">Przejdź do strony wsparcia</button></div><div class="btns"><button id="sx">Zamknij</button></div>`, s => {
+    $("#sgo", s).onclick = () => { window.open(SUPPORT_URL, "_blank", "noopener"); closeSheet(); };
+    $("#sx", s).onclick = closeSheet;
+  });
+  sheet(`<h2>❤️ Wesprzyj twórcę</h2><div class="small">Ta funkcja jest jeszcze niedostępna.</div>
+    <div class="muted small" style="margin-top:6px">Wkrótce pojawi się tu przycisk, którym wesprzesz rozwój FitRPG. Dziękuję, że korzystasz z aplikacji!</div>
+    <div class="btns"><button id="sx">Zamknij</button></div>`, s => ($("#sx", s).onclick = closeSheet));
+}
+
+/* ---------------- LIMIT PROFILI (v2.2, przygotowanie pod wersję Pro) ---------------- */
+function canAddProfile() {
+  const max = S.filters.max_profiles;
+  if (P.list.length < max) return true;
+  infoSheet("Limit profili", `W tej wersji aplikacji można mieć najwyżej ${max} profile.\n\nUsuń nieużywany profil (Więcej → Profile), aby dodać nowy. Więcej profili będzie dostępne w przyszłej wersji.`);
+  return false;
+}
+
 /* ---------------- WIĘCEJ (v2.1: od najczęściej używanych do technicznych, każda pozycja z krótkim opisem) ---------------- */
 const MORE = () => [
   ["MOJE POSTĘPY", [["body", "💪", "Regeneracja mięśni", "które partie są gotowe do treningu"],
+                    ["notes", "📝", "Notatnik", "Twoje notatki - zapisują się same"],
                     ["records", "🏆", "Rekordy", "Twoje najlepsze wyniki"],
                     ["badges", "🛡️", "Odznaki", "zdobyte medale i kolejne cele"],
                     ["hero", "👑", "Postać", "poziom, atrybuty, wzrost i waga"],
@@ -718,17 +847,19 @@ const MORE = () => [
   ["PROFILE I PRZENOSZENIE DANYCH", [["profiles", "👥", "Profile", `aktywny: ${activeProfile().name} · zmień albo dodaj`],
                     ["transfer", "📲", "Przekaż na inny telefon", "np. trener ↔ podopieczny, kodami QR"],
                     ["pc", "💻", "Komputer", "dane na komputer i z powrotem (kod QR)"]]],
-  ["POLEĆ ZNAJOMYM", [["share", "📱", "Poleć aplikację", "kod QR do zainstalowania FitRPG"]]],
+  ["POLEĆ I WESPRZYJ", [["share", "📱", "Poleć aplikację", "kod QR do zainstalowania FitRPG"],
+                    ["support", "❤️", "Wesprzyj twórcę", "pomóż w rozwoju aplikacji"]]],
   ["USTAWIENIA I POMOC", [["data", "💾", "Kopie zapasowe", "zapisz dane w pliku albo je wczytaj"],
                     ["about", "⚙️", "Ustawienia aplikacji", "nazwa telefonu, wersja, aktualizacje, instalacja"]]]];
 function renderMore() {
   if (S.sub) return ({ hero: renderHero, pc: renderPC, body: renderBody, records: renderRecords, badges: renderBadges, stats: renderStats,
-                       data: renderData, about: renderAbout, profiles: renderProfiles, transfer: renderTransfer })[S.sub]();
+                       data: renderData, about: renderAbout, profiles: renderProfiles, transfer: renderTransfer, notes: renderNotes })[S.sub]();
   main().innerHTML = MORE().map(([title, items]) => `<div class="dayhead"><span>${title}</span></div><div class="list menu">
     ${items.map(([k, ic, t, sub]) => `<div class="item tap" data-sub="${k}"><span class="mic">${ic}</span><div class="nm"><b>${t}</b><span class="muted small">${esc(sub)}</span></div><span class="muted">›</span></div>`).join("")}</div>`).join("");
   main().onclick = e => {
     const it = e.target.closest("[data-sub]"); if (!it) return;
     if (it.dataset.sub === "share") return shareApp();
+    if (it.dataset.sub === "support") return supportSheet();
     S.sub = it.dataset.sub; render(); window.scrollTo(0, 0);
   };
 }
@@ -1000,6 +1131,7 @@ async function importFile() {
     $("#i0", s).onclick = closeSheet;
     $("#i1", s).onclick = async () => {
       closeSheet();
+      if (!canAddProfile()) return;
       const id = await createProfile(info.name || "Profil z kopii", W.file_data(f.text));
       await switchProfile(id); openSub("profiles"); toast(`Dodano profil „${activeProfile().name}” i przełączono na niego.`, 4000);
     };
@@ -1019,12 +1151,15 @@ function restoreSheet(f, info) {
     $("#r1", s).onclick = async () => {
       closeSheet();
       await S.saving;
+      const skipped = [];
       for (const p of call("backup_split", f.text)) {
         const ex = P.list.find(x => x.id === p.uid);
         if (ex) {
           if (p.uid === P.active) { call("switch", p.data); continue; }          // zapis przez persist()
           await kvWrite({ ["dane:" + p.uid]: p.data });
           for (const l of p.links) addLink(ex, l);
+        } else if (P.list.length >= S.filters.max_profiles) {
+          skipped.push(p.name);                                                 // v2.2: limit profili
         } else {
           const id = /^[0-9a-f]{12}$/.test(p.uid) ? p.uid : newId();
           await kvWrite({ ["dane:" + id]: p.data });
@@ -1032,7 +1167,8 @@ function restoreSheet(f, info) {
         }
       }
       await saveReg(); S.pending = {}; savePending(); refreshHeader(); render();
-      toast("Profile przywrócone z kopii.", 4000);
+      if (skipped.length) infoSheet("Limit profili", `Przywrócono profile z kopii, ale bez: ${skipped.join(", ")} - na telefonie może być najwyżej ${S.filters.max_profiles} profile.\n\nUsuń nieużywany profil i wczytaj kopię jeszcze raz, aby je dodać.`);
+      else toast("Profile przywrócone z kopii.", 4000);
     };
   });
 }
@@ -1314,6 +1450,7 @@ function renderTransfer() {
   main().onclick = e => { const t = e.target.closest("[data-tx]"); if (t) (t.dataset.tx === "send" ? pxSend(false) : pxReceive()); };
 }
 function newProfileSheet() {
+  if (!canAddProfile()) return;
   sheet(`<h2>Nowy profil</h2><div class="muted small">Np. imię podopiecznego. Nowy profil zaczyna od zera - po utworzeniu uzupełnij dane bohatera (płeć, wiek, wzrost, waga): XP jest liczone względem możliwości.</div>
     <div class="fields"><div style="grid-column:1/-1"><label for="pnm">Nazwa profilu</label><input id="pnm" maxlength="60" autocomplete="off"></div>
       <div style="grid-column:1/-1"><label for="pfit">Sprawność tej osoby (samoocena)</label><select id="pfit">${call("profile").fit_texts.map((t, k) => `<option value="${k + 1}" ${k === 2 ? "selected" : ""}>${k + 1} – ${esc(t)}</option>`).join("")}</select></div></div>
@@ -1488,7 +1625,9 @@ async function pxDecide(info, forced = false) {
       closeSheet(); pxFinish(me, ch, a);
     }));
   });
-  const btnNew = `<div class="btns"><button data-px="new">Zapisz jako nowy profil „${esc(a.name)}”</button></div>`;
+  const canNew = P.list.length < S.filters.max_profiles;                  // v2.2: limit profili
+  const btnNew = canNew ? `<div class="btns"><button data-px="new">Zapisz jako nowy profil „${esc(a.name)}”</button></div>`
+    : `<div class="muted small" style="margin-top:6px">Nowego profilu nie da się dodać - osiągnięto limit ${S.filters.max_profiles} profili.</div>`;
   switch (a.situation) {
     case "need_full":
       return infoSheet("Brakuje wspólnego stanu", "Drugi telefon wysłał tylko zmiany od wcześniejszego przekazania, którego ten telefon nie zna.\n\nNa telefonie nadawcy dotknij „Wyślij całość” i zeskanuj kody jeszcze raz.");
@@ -1499,7 +1638,7 @@ async function pxDecide(info, forced = false) {
       await pxFinish(me, "none", a);
       return infoSheet("Odbiór profilu", `Drugi telefon nie ma nowych danych - profil „${me.name}” na tym telefonie jest nowszy.\n\nAby przekazać zmiany na drugi telefon, tutaj wybierz „Ten telefon WYSYŁA”, a tam „Ten telefon ODBIERA”.`);
     case "pull":
-      if (!a.linked && a.local_empty && !forced)
+      if (!a.linked && a.local_empty && !forced && canNew)
         return ask("Odebrano profil", `<div class="muted small">Aktywny profil „${esc(me.name)}” nie ma jeszcze treningów.</div>`,
           `<div class="btns"><button class="primary" data-px="new">Zapisz jako nowy profil „${esc(a.name)}”</button></div><div class="btns"><button data-px="merge">Zapisz w profilu „${esc(me.name)}”</button></div>`);
       return ask("Odebrano zmiany", `<div class="muted small">Ten telefon nie miał nowych zmian w tym profilu - zapisane zostaną dane z drugiego telefonu.</div>`,
@@ -1513,6 +1652,7 @@ async function pxDecide(info, forced = false) {
   }
 }
 async function pxFinish(me, choice, a) {
+  if (choice === "new" && !canAddProfile()) return;   // v2.2: limit profili (odebrane dane czekają - można wybrać Połącz)
   const r = call("px_apply", choice, (await kvGet("znane:" + me.id)) || "");
   if (!r.ok) return infoSheet("Odbiór profilu", r.error);
   if (choice === "new") {
