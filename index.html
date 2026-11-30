@@ -10,7 +10,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=2d0397c3">
+<link rel="stylesheet" href="style.css?v=b60887ac">
 </head>
 <body>
 <div id="loader">
@@ -28,24 +28,24 @@
     <div class="muted small" id="hinfo"></div>
   </div>
   <div class="today"><span class="muted small">DZIŚ</span><b id="htoday">+0</b></div>
-  <button id="hprof" class="gear" aria-label="Profile - przełącz profil" title="Profile">👥</button>
+  <button id="hprof" class="gear" aria-label="Profile - przełącz profil" title="Profile" data-ic="people" data-sz="28"></button>
 </header>
 
 <main id="main" hidden></main>
 
 <nav id="nav" hidden>
-  <button data-tab="train" class="on"><span>🏋️</span>Trening</button>
-  <button data-tab="quests"><span>⭐</span>Zadania<i id="nq"></i></button>
-  <button data-tab="dungeons"><span>⚔️</span>Dungeony<i id="ndg" class="run"></i></button>
-  <button data-tab="history"><span>📅</span>Historia</button>
-  <button data-tab="more"><span>☰</span>Więcej</button>
+  <button data-tab="train" class="on"><span data-ic="dumbbell"></span>Trening</button>
+  <button data-tab="quests"><span data-ic="star"></span>Zadania<i id="nq"></i></button>
+  <button data-tab="dungeons"><span data-ic="swords"></span>Dungeony<i id="ndg" class="run"></i></button>
+  <button data-tab="history"><span data-ic="calendar"></span>Historia</button>
+  <button data-tab="more"><span data-ic="grid"></span>Więcej</button>
 </nav>
 
 <div id="modal" hidden><div class="sheet" id="sheet"></div></div>
 <div id="toast" hidden></div>
 <div id="update" hidden>Dostępna nowa wersja FitRPG - dotknij, aby odświeżyć</div>
 
-<script src="rysunki.js?v=2d0397c3"></script>
-<script src="app.js?v=2d0397c3"></script>
+<script src="rysunki.js?v=b60887ac"></script>
+<script src="app.js?v=b60887ac"></script>
 </body>
 </html>

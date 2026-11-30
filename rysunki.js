@@ -60,25 +60,39 @@ function drawIcon(name, x, y, s, c) {
   }
 }
 
-/* medal (draw_medal): brąz, srebro, złoto, diament (ośmiokąt), platyna (opalizujące pasy), elita (czerwono-czarna) */
+/* medal (draw_medal): brąz, srebro, złoto, diament (ośmiokąt), platyna (opalizujące pasy), elita.
+   v2.2.1: elita świeci jak jej napis - ognisty wieniec (czerwień, pomarańcz, złoto), ognista ikona, przesuwający się
+   połysk i pulsująca poświata (style.css: .medal.elite-m). Identyfikatory gradientów są unikalne na stronie. */
+let medalSeq = 0;
 function drawMedal(T, tier, icon, earned, r) {
   let [, main, edge, light] = T[tier];
   if (!earned) [main, edge, light] = ["#2b3040", "#1b1f2b", "#3a4054"];
-  let disc = light, ic = edge;
+  let disc = light, icol = edge;
   const elite = tier === 5 && earned;
-  if (elite) [disc, ic] = ["#150507", "#ff4d55"];
   const w = Math.max(1, Math.floor(r / 9)), cx = r + 3, cy = r + 3;
+  const W = 2 * r + 6, H = r >= 14 ? Math.ceil(cy + r * 1.6) : W;
   const circ = (rr, fill, stroke, sw) => `<circle cx="${cx}" cy="${cy}" r="${R2(rr)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
   const at = (a, rr) => [cx + rr * Math.cos(a), cy + rr * Math.sin(a)];
-  let o = "";
+  let o = "", id = "";
+  if (elite) {
+    id = "elm" + (++medalSeq);
+    icol = `url(#${id}i)`;
+    o += `<defs><linearGradient id="${id}f" gradientUnits="userSpaceOnUse" x1="${cx - r}" y1="0" x2="${cx + r}" y2="0">` +
+      `<stop offset="0" stop-color="#ff2f45"/><stop offset=".28" stop-color="#ff8a1f"/><stop offset=".5" stop-color="#ffd447"/><stop offset=".72" stop-color="#ff8a1f"/><stop offset="1" stop-color="#ff2f45"/></linearGradient>` +
+      `<linearGradient id="${id}i" gradientUnits="userSpaceOnUse" x1="0" y1="${R2(cy + r * .45)}" x2="0" y2="${R2(cy - r * .45)}">` +
+      `<stop offset="0" stop-color="#ff3b30"/><stop offset=".5" stop-color="#ff9a2a"/><stop offset="1" stop-color="#ffe066"/></linearGradient>` +
+      `<linearGradient id="${id}s" x1="0" y1="0" x2="1" y2=".45"><stop offset=".38" stop-color="#fffbe8" stop-opacity="0"/><stop offset=".5" stop-color="#fffbe8" stop-opacity=".85"/><stop offset=".62" stop-color="#fffbe8" stop-opacity="0"/></linearGradient>` +
+      `<clipPath id="${id}c"><circle cx="${cx}" cy="${cy}" r="${r}"/></clipPath></defs>`;
+  }
   if (r >= 14) {                                                       // wstążki
-    const rb = elite ? "#6f0a10" : edge;
+    const rb = elite ? "#8a0f18" : edge;
     for (const sg of [-1, 1]) o += `<polygon points="${xy([cx + sg * r * .6, cy + r * .55, cx + sg * r * .1, cy + r * .85, cx + sg * r * .35, cy + r * 1.55, cx + sg * r * .7, cy + r * 1.2])}" fill="${rb}"/>`;
   }
   if (elite) {
     const p = [];
     for (let i = 0; i < 24; i++) p.push(...at(Math.PI * 2 * i / 24, r * (i % 2 === 0 ? 1 : .86)));
-    o += `<polygon points="${xy(p)}" fill="${main}" stroke="#ff6a70" stroke-width="1"/>` + circ(r * .8, "#0b0203", "#e0222b", w);
+    o += `<polygon points="${xy(p)}" fill="url(#${id}f)" stroke="#ffe27a" stroke-width="${r >= 14 ? 1 : .6}" stroke-linejoin="round"/>` +
+      circ(r * .8, "#140406", `url(#${id}f)`, w + .5);
   } else if (tier === 3 && earned) {
     const p = [];
     for (let i = 0; i < 8; i++) p.push(...at(Math.PI / 8 + Math.PI * 2 * i / 8, r));
@@ -95,9 +109,94 @@ function drawMedal(T, tier, icon, earned, r) {
     }
   }
   if (!elite) o += circ(r * .72, disc, edge, Math.max(1, w - 1));
-  o += drawIcon(icon, cx, cy, r * .4, ic);
-  const W = 2 * r + 6, H = r >= 14 ? Math.ceil(cy + r * 1.6) : W;
-  return `<svg class="medal" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true">${o}</svg>`;
+  o += drawIcon(icon, cx, cy, r * .4, icol);
+  if (elite) o += `<g clip-path="url(#${id}c)"><rect class="mshine" x="0" y="0" width="${W}" height="${W}" fill="url(#${id}s)"/></g>`;
+  return `<svg class="medal${elite ? " elite-m" : ""}" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true">${o}</svg>`;
+}
+
+/* ---------------- ikony interfejsu (v2.2.1) ----------------
+   Własne, proste ikony zamiast emotek: każda ma inny kształt i własne kolory, więc łatwo je rozróżnić. Rysunek w
+   siatce 24×24; ic(nazwa, rozmiar) zwraca gotowy znacznik <svg>. Ikony „tick”, „close”, „camera”, „chevL”, „chevR”
+   mają kolor tekstu (currentColor) - do przycisków. */
+const starPts = (cx, cy, R, r) => { const p = []; for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r : R; p.push(R2(cx + rr * Math.cos(a)) + "," + R2(cy + rr * Math.sin(a))); } return p; };
+const gearPts = (cx, cy, s) => { const p = []; for (let k = 0; k < 8; k++) { const b = k * Math.PI / 4; for (const [da, rr] of [[-.3, .62], [-.17, .98], [.17, .98], [.3, .62]]) p.push(R2(cx + rr * s * Math.cos(b + da)) + "," + R2(cy + rr * s * Math.sin(b + da))); } return p.join(" "); };
+const IC_STAR = starPts(12, 12.8, 10.2, 4.3);
+const icStar = (lt, dk) => `<polygon points="${IC_STAR.join(" ")}" fill="${lt}" stroke="${lt}" stroke-width="1.2" stroke-linejoin="round"/>` +
+  `<polygon points="${IC_STAR.slice(0, 6).join(" ")}" fill="${dk}" stroke="${dk}" stroke-width="1.2" stroke-linejoin="round"/>`;
+const icPhone = scr => `<rect x="6" y="2" width="12" height="20" rx="2.4" fill="#b7c0d4"/><rect x="7.6" y="4.2" width="8.8" height="14.6" rx=".9" fill="${scr}"/><rect x="10.5" y="19.8" width="3" height="1" rx=".5" fill="#7a8399"/>`;
+const icLine = (d, c, w = 2.2) => `<path d="${d}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
+const ICONS = {
+  dumbbell: `<rect x="7" y="10.7" width="10" height="2.6" rx="1" fill="#b7c0d4"/><rect x="2" y="8" width="2.6" height="8" rx="1" fill="#2f97ba"/><rect x="19.4" y="8" width="2.6" height="8" rx="1" fill="#2f97ba"/>` +
+    `<rect x="4.3" y="5.5" width="3.2" height="13" rx="1.1" fill="#5ccfee"/><rect x="16.5" y="5.5" width="3.2" height="13" rx="1.1" fill="#5ccfee"/>`,
+  star: icStar("#ffd056", "#e9a32c"),
+  star0: `<polygon points="${IC_STAR.join(" ")}" fill="none" stroke="#f6bd47" stroke-opacity=".55" stroke-width="1.8" stroke-linejoin="round"/>`,
+  fav: icStar("#6fe3a0", "#33b56d"),
+  fav0: `<polygon points="${IC_STAR.join(" ")}" fill="none" stroke="#8e95ad" stroke-width="1.8" stroke-linejoin="round"/>`,
+  swords: `<polygon points="18.35,16.65 6.25,4.55 3.5,3.5 4.55,6.25 16.65,18.35" fill="#aeb8cc"/><polygon points="5.65,16.65 17.75,4.55 20.5,3.5 19.45,6.25 7.35,18.35" fill="#eef2f9"/>` +
+    icLine("M5.1 15.5l3.4 3.4M18.9 15.5l-3.4 3.4", "#f6bd47", 2.3) + icLine("M6.5 17.5l-2.4 2.4M17.5 17.5l2.4 2.4", "#b86b2e", 2.4) +
+    `<circle cx="3.4" cy="20.6" r="1.3" fill="#f6bd47"/><circle cx="20.6" cy="20.6" r="1.3" fill="#f6bd47"/>`,
+  calendar: `<rect x="3" y="5" width="18" height="16" rx="2.6" fill="#e9edf6"/><path d="M5.6 5h12.8A2.6 2.6 0 0 1 21 7.6V10H3V7.6A2.6 2.6 0 0 1 5.6 5z" fill="#f26d6d"/>` +
+    `<rect x="7" y="2.8" width="2.2" height="4.4" rx="1.1" fill="#7a8399"/><rect x="14.8" y="2.8" width="2.2" height="4.4" rx="1.1" fill="#7a8399"/>` +
+    [[5.4, 12, "#4fd88a"], [10.3, 12, "#4fd88a"], [15.2, 12, "#b7c0d4"], [5.4, 16.3, "#b7c0d4"], [10.3, 16.3, "#4fd88a"], [15.2, 16.3, "#f6bd47"]]
+      .map(([x, y, c]) => `<rect x="${x}" y="${y}" width="3.4" height="2.8" rx=".7" fill="${c}"/>`).join(""),
+  grid: `<rect x="3" y="3" width="8" height="8" rx="2.2" fill="#f6bd47"/><rect x="13" y="3" width="8" height="8" rx="2.2" fill="#5ccfee"/>` +
+    `<rect x="3" y="13" width="8" height="8" rx="2.2" fill="#4fd88a"/><rect x="13" y="13" width="8" height="8" rx="2.2" fill="#b48cff"/>`,
+  people: `<circle cx="16" cy="8.2" r="3.1" fill="#b48cff"/><path d="M10.2 19.5c0-3.4 2.6-5.8 5.8-5.8s5.8 2.4 5.8 5.8z" fill="#b48cff"/>` +
+    `<circle cx="9" cy="9.3" r="3.6" fill="#5ccfee" stroke="#10121a" stroke-width="1.3"/><path d="M2 21c0-4 3.1-6.8 7-6.8s7 2.8 7 6.8z" fill="#5ccfee" stroke="#10121a" stroke-width="1.3" stroke-linejoin="round"/>`,
+  battery: `<rect x="2.5" y="6.5" width="17" height="11" rx="2.4" fill="none" stroke="#b7c0d4" stroke-width="1.8"/><rect x="19.9" y="9.8" width="2.3" height="4.4" rx="1" fill="#b7c0d4"/>` +
+    `<rect x="4.7" y="8.7" width="3.7" height="6.6" rx=".9" fill="#4fd88a"/><rect x="9.2" y="8.7" width="3.7" height="6.6" rx=".9" fill="#4fd88a"/><rect x="13.7" y="8.7" width="3.7" height="6.6" rx=".9" fill="#2f6e4f"/>`,
+  notes: `<rect x="3.5" y="2.5" width="13.5" height="19" rx="2" fill="#f4ead0"/>` + icLine("M6.5 7.5h8M6.5 11h8M6.5 14.5h5", "#bfa46a", 1.4) +
+    `<path d="M21.2 6.8 14.4 13.6" stroke="#ff9a3c" stroke-width="3.4"/><path d="M22.3 5.7l-1.1 1.1" stroke="#f26d6d" stroke-width="3.4"/>` +
+    `<polygon points="15.6,14.8 13.2,12.4 12.1,15.9" fill="#f4d29b"/><circle cx="12.5" cy="15.5" r=".65" fill="#1b1f2b"/>`,
+  trophy: icLine("M7.2 5.2H4.3v1.6a3.6 3.6 0 0 0 3.6 3.6M16.8 5.2h2.9v1.6a3.6 3.6 0 0 1-3.6 3.6", "#e0a52e", 1.8) +
+    `<path d="M6.8 3.2h10.4v5.6a5.2 5.2 0 0 1-10.4 0z" fill="#f6bd47"/>` + icLine("M9.3 5.5v3.2", "#ffe9a8", 1.5) +
+    `<rect x="10.9" y="13.8" width="2.2" height="3.4" fill="#d99a2b"/><rect x="7.4" y="17" width="9.2" height="4" rx="1.1" fill="#c0841f"/><rect x="9.6" y="18.4" width="4.8" height="1.2" rx=".6" fill="#ffe08a"/>`,
+  medal: `<polygon points="6,2.5 10.2,2.5 13.2,10 9,10" fill="#5ccfee"/><polygon points="18,2.5 13.8,2.5 10.8,10 15,10" fill="#f26d6d"/>` +
+    `<circle cx="12" cy="15.3" r="6.2" fill="#f6bd47" stroke="#d99a2b" stroke-width="1.3"/><polygon points="${starPts(12, 15.5, 3.4, 1.45).join(" ")}" fill="#fff1c2"/>`,
+  crown: `<polygon points="3,8 7.6,12.2 12,4.6 16.4,12.2 21,8 19.2,18.5 4.8,18.5" fill="#f6bd47" stroke="#f6bd47" stroke-width="1.2" stroke-linejoin="round"/>` +
+    `<rect x="4.6" y="16.4" width="14.8" height="3.6" rx="1.2" fill="#d99a2b"/><circle cx="12" cy="18.2" r="1.2" fill="#f26d6d"/><circle cx="7.9" cy="18.2" r=".95" fill="#5ccfee"/><circle cx="16.1" cy="18.2" r=".95" fill="#5ccfee"/>` +
+    `<circle cx="3" cy="8" r="1.4" fill="#ffe08a"/><circle cx="12" cy="4.6" r="1.4" fill="#ffe08a"/><circle cx="21" cy="8" r="1.4" fill="#ffe08a"/>`,
+  chart: `<rect x="4" y="12" width="4.2" height="8" rx="1.1" fill="#5ccfee"/><rect x="9.9" y="7" width="4.2" height="13" rx="1.1" fill="#4fd88a"/><rect x="15.8" y="3.5" width="4.2" height="16.5" rx="1.1" fill="#f6bd47"/>` +
+    icLine("M2.5 21h19", "#b7c0d4", 1.6),
+  phones: `<rect x="1.5" y="6" width="8.4" height="15.5" rx="1.9" fill="#b7c0d4"/><rect x="2.8" y="7.8" width="5.8" height="10.6" rx=".7" fill="#5ccfee"/>` +
+    `<rect x="14.1" y="2.5" width="8.4" height="15.5" rx="1.9" fill="#b7c0d4"/><rect x="15.4" y="4.3" width="5.8" height="10.6" rx=".7" fill="#4fd88a"/>` +
+    icLine("M6.5 12.5h10.2M13.8 9.6l2.9 2.9-2.9 2.9", "#10121a", 4.4) + icLine("M6.5 12.5h10.2M13.8 9.6l2.9 2.9-2.9 2.9", "#f6bd47", 2.3),
+  monitor: `<rect x="2" y="3.5" width="20" height="13.5" rx="2" fill="#b7c0d4"/><rect x="3.6" y="5.1" width="16.8" height="10.3" rx=".8" fill="#5ccfee"/>` +
+    `<path d="M3.6 14.2 11.5 5.1h4.2L6.8 15.4H3.6z" fill="#8fe2f6"/><path d="M10.2 17h3.6l.9 3H9.3z" fill="#7a8399"/><rect x="7" y="19.6" width="10" height="1.9" rx=".95" fill="#b7c0d4"/>`,
+  share: icLine("M6.5 12 17.5 5.8M6.5 12l11 6.2", "#b7c0d4", 2) +
+    `<circle cx="6" cy="12" r="3.4" fill="#5ccfee"/><circle cx="18" cy="5.6" r="3.2" fill="#4fd88a"/><circle cx="18" cy="18.4" r="3.2" fill="#f6bd47"/>`,
+  heart: `<path d="M12 21.2s-7.6-4.6-9.4-9.5C1.3 8 3.5 4.3 7.2 4.3c2.1 0 3.7 1.2 4.8 2.9 1.1-1.7 2.7-2.9 4.8-2.9 3.7 0 5.9 3.7 4.6 7.4-1.8 4.9-9.4 9.5-9.4 9.5z" fill="#f26d6d"/>` +
+    `<path d="M12 21.2s7.6-4.6 9.4-9.5c1.3-3.7-.9-7.4-4.6-7.4-2.1 0-3.7 1.2-4.8 2.9z" fill="#d94a5c"/>` + icLine("M5.6 8.2c.5-1 1.3-1.5 2.3-1.6", "#ffd0d0", 1.5),
+  disk: `<path d="M5 3h12.4L21 6.6V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="#6aa8ff"/><rect x="7" y="3" width="9" height="6" rx=".6" fill="#e9edf6"/>` +
+    `<rect x="12.6" y="4.1" width="2.1" height="3.8" rx=".5" fill="#4a6fb0"/><rect x="6" y="12" width="12" height="9" rx="1.1" fill="#f4f6fb"/>` + icLine("M8.2 15h7.6M8.2 18h5", "#9aa6c2", 1.3),
+  gear: `<polygon points="${gearPts(12, 12, 10.5)}" fill="#b7c0d4" stroke="#b7c0d4" stroke-width=".8" stroke-linejoin="round"/><circle cx="12" cy="12" r="4.3" fill="#6b7590"/><circle cx="12" cy="12" r="2.3" fill="#5ccfee"/>`,
+  send: icPhone("#1d2433") + icLine("M12 15.6V8.4M9 11.3l3-3 3 3", "#4fd88a"),
+  receive: icPhone("#1d2433") + icLine("M12 7.4v7.2M9 11.7l3 3 3-3", "#5ccfee"),
+  file: `<path d="M6 2.5h8.2L19 7.3V20a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 20V4A1.5 1.5 0 0 1 6 2.5z" fill="#eef2f9"/><path d="M14.2 2.5v3.3a1.5 1.5 0 0 0 1.5 1.5H19z" fill="#b7c0d4"/>` +
+    icLine("M7.5 11h8M7.5 14h8M7.5 17h5", "#5ccfee", 1.5),
+  folder: `<path d="M2.5 6.5A1.5 1.5 0 0 1 4 5h5.2l2 2.2H20a1.5 1.5 0 0 1 1.5 1.5V18a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 18z" fill="#d99a2b"/>` +
+    `<path d="M2.5 10.2h19V18a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 18z" fill="#f6bd47"/>`,
+  house: `<rect x="5" y="10.5" width="14" height="10.5" rx="1.2" fill="#f4ead0"/><polygon points="2.5,11.5 12,3.5 21.5,11.5" fill="#f26d6d" stroke="#f26d6d" stroke-width="1.6" stroke-linejoin="round"/>` +
+    `<rect x="10.1" y="14.2" width="3.8" height="6.8" rx=".8" fill="#b86b2e"/>`,
+  flask: `<path d="M9.2 3.5h5.6v5l5.3 9.2A2.2 2.2 0 0 1 18.2 21H5.8a2.2 2.2 0 0 1-1.9-3.3l5.3-9.2z" fill="#e3e8f2"/>` +
+    `<path d="M6.3 13.5h11.4l2.4 4.2A2.2 2.2 0 0 1 18.2 21H5.8a2.2 2.2 0 0 1-1.9-3.3z" fill="#b48cff"/><rect x="8" y="2.2" width="8" height="2.3" rx="1.15" fill="#9aa6c2"/>` +
+    `<circle cx="10" cy="17.6" r="1.1" fill="#e6d9ff"/><circle cx="13.6" cy="15.9" r=".75" fill="#e6d9ff"/>`,
+  stopwatch: `<rect x="10.2" y="1.6" width="3.6" height="2.6" rx="1" fill="#9aa6c2"/><rect x="11.2" y="3.8" width="1.6" height="2.4" fill="#9aa6c2"/>` + icLine("M18.2 6.6l1.5-1.5", "#9aa6c2") +
+    `<circle cx="12" cy="14" r="8.2" fill="#5ccfee"/><circle cx="12" cy="14" r="6.3" fill="#f4f6fb"/>` + icLine("M12 14l2.8-3.9", "#f26d6d", 2) + `<circle cx="12" cy="14" r="1.3" fill="#1d2433"/>`,
+  check: `<circle cx="12" cy="12" r="10" fill="#4fd88a"/>` + icLine("M7.2 12.4l3.2 3.2 6.4-6.6", "#0f3a22", 2.6),
+  pencil: `<path d="M19.3 4.7 8.4 15.6" stroke="#ff9a3c" stroke-width="4"/><path d="M21 3l-1.7 1.7" stroke="#f26d6d" stroke-width="4"/>` +
+    `<polygon points="9.81,17.01 6.99,14.19 5.6,18.4" fill="#f4d29b"/><circle cx="6.1" cy="17.9" r=".8" fill="#1b1f2b"/>`,
+  sprout: icLine("M12 21v-8.5", "#3fbf78", 2) + `<path d="M12 14.2C7.3 14.2 4.6 11.4 4.6 7.6c4.5 0 7.4 2.5 7.4 6.6z" fill="#4fd88a"/>` +
+    `<path d="M12 12.6c0-4.4 2.8-7.8 7.6-7.8 0 4.8-3 7.8-7.6 7.8z" fill="#9becc0"/>` + icLine("M6.5 21h11", "#b86b2e"),
+  ring: `<circle cx="12" cy="12" r="7" fill="none" stroke="#5d6479" stroke-width="2"/>`,
+  tick: icLine("M4.5 12.5l4.8 4.8L19.5 7", "currentColor", 2.8),
+  close: icLine("M6.5 6.5l11 11M17.5 6.5l-11 11", "currentColor", 2.6),
+  chevL: icLine("M15 4.5 7.5 12l7.5 7.5", "currentColor", 2.8),
+  chevR: icLine("M9 4.5l7.5 7.5L9 19.5", "currentColor", 2.8),
+  camera: `<path fill="currentColor" fill-rule="evenodd" d="M4 7h3l1.6-2.4h6.8L17 7h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM12 9a4.3 4.3 0 1 0 0 8.6A4.3 4.3 0 1 0 12 9z"/><circle cx="12" cy="13.3" r="2.3" fill="currentColor"/>`,
+};
+function ic(name, size = 22, cls = "") {
+  return `<svg class="ic${cls ? " " + cls : ""}" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS[name] || ""}</svg>`;
 }
 
 /* kolor zmęczenia (fatigue_color): niebieski -> fiolet -> czerwony */

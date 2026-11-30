@@ -5,7 +5,7 @@
    (animowany kod QR - fitrpg_przekaz.py, odczyt aparatem: BarcodeDetector albo jsqr.js). Trwający dungeon jest
    zapamiętany osobno (można go dokończyć po zamknięciu aplikacji). */
 "use strict";
-const APP_VERSION = "2.2-mobile-20261130-2d0397c3";            // podmieniane przez zbuduj_mobile.py
+const APP_VERSION = "2.2.1-mobile-20261130-b60887ac";            // podmieniane przez zbuduj_mobile.py
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
 const PY_FILES = ["fitrpg_core.py", "fitrpg_sync.py", "fitrpg_qrkod.py", "fitrpg_przekaz.py", "fitrpg_web.py"];
 const KEY = "fitrpg_dane", KEY_PEND = "fitrpg_serie", KEY_SYNC = "fitrpg_sync", KEY_RUN = "fitrpg_dungeon";
@@ -316,6 +316,8 @@ window.addEventListener("popstate", () => {
 });
 
 /* ---------------- nawigacja ---------------- */
+// v2.2.1: ikony dolnego paska i przycisku profili - własne rysunki (rysunki.js: ic) zamiast emotek
+document.querySelectorAll("[data-ic]").forEach(el => (el.innerHTML = ic(el.dataset.ic, +(el.dataset.sz || 24))));
 function openSub(sub) { S.tab = "more"; S.sub = sub; S.ex = null; S.dg = null; render(); window.scrollTo(0, 0); }
 document.addEventListener("click", e => {
   if (e.target.closest("#hprof")) return profileQuick();
@@ -352,10 +354,10 @@ function backupDue() {
 function backupCard() {
   const b = backupDue();
   if (!b) return "";
-  return `<div class="card backup"><b>💾 Zrób kopię danych</b>
+  return `<div class="card backup"><b>${ic("disk", 18)} Zrób kopię danych</b>
     <div class="small" style="margin:4px 0 8px">${b.never ? "Nie było jeszcze kopii ani wymiany z komputerem." : `Ostatnia kopia lub wymiana z komputerem: ${b.days} dni temu.`}
       Twoje treningi są tylko na tym telefonie - kopia chroni je np. przy zgubieniu telefonu.</div>
-    <div class="row"><button class="primary" id="bk_pc">📲 Komputer</button><button id="bk_file">Pobierz kopię</button><button class="ghost" id="bk_later" style="flex:none">Później</button></div></div>`;
+    <div class="row"><button class="primary" id="bk_pc">Komputer</button><button id="bk_file">Pobierz kopię</button><button class="ghost" id="bk_later" style="flex:none">Później</button></div></div>`;
 }
 function bindBackupCard() {
   if (!$("#bk_pc")) return;
@@ -372,8 +374,8 @@ function renderList() {
     <input id="q" type="search" placeholder="Szukaj ćwiczenia (też: dips, bench, plank)…" value="${esc(q.text)}">
     <div class="row" style="margin-top:8px">${sel(EX_FILTERS[0])}${sel(EX_FILTERS[1])}</div>
     <div class="chips">
-      <button class="chip ${q.sprzet === "Bez sprzętu" ? "on" : ""}" id="cbs">🏠 Bez sprzętu</button>
-      <button class="chip ${q.fav ? "on" : ""}" data-chip="fav">★ Ulubione</button>
+      <button class="chip ${q.sprzet === "Bez sprzętu" ? "on" : ""}" id="cbs">${ic("house", 15)}Bez sprzętu</button>
+      <button class="chip ${q.fav ? "on" : ""}" data-chip="fav">${ic("fav", 15)}Ulubione</button>
       <button class="chip ${q.done ? "on" : ""}" data-chip="done">Wykonywane</button>
       <button class="chip" id="cmore"></button>
     </div>
@@ -382,7 +384,7 @@ function renderList() {
       <div class="row" style="margin-top:8px">${sel(EX_FILTERS[4])}${sel(EX_FILTERS[5])}</div>
       <div class="row" style="margin-top:8px"><select id="sort" aria-label="Sortowanie">${F.sorts.map(s => `<option ${s === q.sort ? "selected" : ""}>${s}</option>`).join("")}</select></div>
     </div>
-    <div class="row small" style="margin-top:6px"><span class="muted grow" id="cnt"></span><button class="ghost small" id="fclr" style="flex:none;padding:4px 8px">✕ Wyczyść filtry</button></div>
+    <div class="row small" style="margin-top:6px"><span class="muted grow" id="cnt"></span><button class="ghost small" id="fclr" style="flex:none;padding:4px 8px">${ic("close", 12)}Wyczyść filtry</button></div>
   </div>
   <div class="list" id="exlist"></div>`;
   $("#q").oninput = e => { q.text = e.target.value; updateList(); };
@@ -405,8 +407,8 @@ function updateList() {
   $("#fclr").hidden = !(q.text || q.fav || q.done || hidden || EX_FILTERS.some(([k]) => q[k]));
   $("#cnt").textContent = `Znaleziono: ${items.length} ćwiczeń`;
   $("#exlist").innerHTML = items.map(x => `
-    <div class="item tap" data-ex="${x.id}"><span class="star">${x.fav ? "★" : ""}</span>
-      <div class="nm"><b>${S.pending[x.id] && S.pending[x.id].length ? "✎ " : ""}${esc(x.name)}</b>
+    <div class="item tap" data-ex="${x.id}"><span class="star">${x.fav ? ic("fav", 16) : ""}</span>
+      <div class="nm"><b>${S.pending[x.id] && S.pending[x.id].length ? ic("pencil", 15) + " " : ""}${esc(x.name)}</b>
       <span class="muted small">${esc(x.part)}${x.used ? " · " + x.used + "×" : ""}</span></div><span class="muted">›</span></div>`).join("")
     || `<div class="item muted">Brak ćwiczeń dla tych filtrów.</div>`;
 }
@@ -421,11 +423,11 @@ function renderExercise() {
   <button class="ghost back" id="back">‹ Lista ćwiczeń</button>
   <div class="card">
     <div class="row"><h2 class="grow">${esc(x.name)}</h2>
-      <button class="ghost" id="fav" style="flex:none;font-size:22px;color:${x.fav ? "var(--green)" : "var(--muted)"}">${x.fav ? "★" : "☆"}</button></div>
+      <button class="ghost icbtn" id="fav" aria-label="Ulubione">${ic(x.fav ? "fav" : "fav0", 26)}</button></div>
     <div class="desc">${esc(x.desc)}</div>
     ${x.quests.map(q => `<div class="quest-banner">◆ Zadanie ${q.kind}: ${esc(q.text)} (postęp ${q.prog} / ${q.target})</div>`).join("")}
     <div class="muted small">${esc(x.tags)}</div>
-    ${x.recs.length ? `<div class="small cyan" style="margin-top:6px">★ Rekordy: ${x.recs.map(r => esc(r.label) + ": " + esc(r.value)).join(" · ")}</div>` : `<div class="small muted" style="margin-top:6px">Brak rekordów - pierwszy zapis ustanowi punkt odniesienia.</div>`}
+    ${x.recs.length ? `<div class="small cyan" style="margin-top:6px">${ic("star", 14)} Rekordy: ${x.recs.map(r => esc(r.label) + ": " + esc(r.value)).join(" · ")}</div>` : `<div class="small muted" style="margin-top:6px">Brak rekordów - pierwszy zapis ustanowi punkt odniesienia.</div>`}
     ${x.medal ? `<div class="row small exmedal">${drawMedal(S.T, x.medal.tier, x.medal.icon, x.medal.earned, 12)}<span class="grow ${pl(x.medal.tier)}" style="color:${x.medal.color};font-weight:600">${esc(x.medal.text)}</span></div>` : ""}
   </div>
   <div class="card">
@@ -433,7 +435,7 @@ function renderExercise() {
     <div class="muted small">${esc(x.hint)}</div>
     <div class="fields">${x.fields.map(f => `<div><label for="f_${f.key}">${esc(f.label)}</label>
       <input id="f_${f.key}" inputmode="${tfield(f.key) ? "text" : "decimal"}" autocomplete="off" value="${esc(pre[f.key] ?? "")}"></div>`).join("")}</div>
-    ${x.fields.some(f => f.key === "t") ? `<button class="wide sw-open" id="swopen">⏱ Stoper – zmierz czas</button>` : ""}
+    ${x.fields.some(f => f.key === "t") ? `<button class="wide sw-open" id="swopen">${ic("stopwatch", 20)}Stoper – zmierz czas</button>` : ""}
     <div class="row"><button class="primary" id="add">＋ Dodaj serie</button>
       <input type="date" id="exdate" value="${S.date || today()}" max="${today()}" style="flex:none;width:auto"></div>
   </div>
@@ -466,7 +468,7 @@ function updateSets() {
   const r = call("preview", S.ex, JSON.stringify(sets), S.date || today());
   $("#sets").innerHTML = r.sets.map((s, i) => `<div class="item"><span class="muted" style="flex:none;width:22px">${i + 1}.</span>
     <div class="nm">${esc(s.text)}</div><b class="gold" style="flex:none">+${s.xp}</b>
-    <button class="ghost" data-del="${i}" style="flex:none;padding:4px 10px">✕</button></div>`).join("");
+    <button class="ghost icbtn" data-del="${i}" aria-label="Usuń serię">${ic("close", 15)}</button></div>`).join("");
   $("#sets").style.display = sets.length ? "" : "none";
   $("#prev").innerHTML = sets.length ? r.lines.map(l => `<div class="xpline ${l.startsWith("★") || l.startsWith("▲") ? "gold" : ""}">${esc(l)}</div>`).join("") +
       `<div class="xpline" style="font-weight:800;font-size:17px;margin-top:6px">RAZEM: ≈ ${r.total} XP</div>` : `<span class="muted">Dodaj serie, aby zobaczyć szacowane XP.</span>`;
@@ -492,13 +494,13 @@ function sheet(html, onReady) {
 function closeSheet() { if (S.onClose) { const f = S.onClose; S.onClose = null; f(); } $("#modal").hidden = true; $("#sheet").innerHTML = ""; }
 $("#modal").addEventListener("click", e => { if (e.target.id === "modal") closeSheet(); });
 function infoSheet(title, text) {
-  sheet(`<h2>${esc(title)}</h2><pre class="txt small">${esc(text)}</pre><div class="btns"><button id="c">OK</button></div>`, s => ($("#c", s).onclick = closeSheet));
+  sheet(`<h2>${title === "Gotowe" ? ic("check", 22) : ""}${esc(title)}</h2><pre class="txt small">${esc(text)}</pre><div class="btns"><button id="c">OK</button></div>`, s => ($("#c", s).onclick = closeSheet));
 }
 function reward({ xp, lines, up, head }) {
   sheet(`<div class="muted" style="text-align:center">${esc(head || "Ćwiczenie zapisane!")}</div>
     <div class="big">+${xp} XP</div>
     ${up ? `<div class="lvlup" style="color:${up.color}">▲ ${esc(up.text)}<div class="small">Ranga: ${esc(up.title)}</div></div>` : ""}
-    ${lines.map(([t, c]) => `<div class="xpline" style="color:${c}">${esc(t)}</div>`).join("")}
+    ${lines.map(([t, c]) => `<div class="xpline" style="color:${c}">${t.startsWith("✔ ") ? ic("check", 15) + " " + esc(t.slice(2)) : esc(t)}</div>`).join("")}
     <div class="btns"><button class="primary" id="ok">Super!</button></div>`, s => ($("#ok", s).onclick = closeSheet));
 }
 function confirmSheet(title, text, okLabel, onOk, danger = true) {
@@ -513,7 +515,7 @@ function renderQuests() {
   main().innerHTML = groups.map(g => `
     <div class="dayhead"><span>${g.title.toUpperCase()}</span><span>⟳ ${esc(g.reset)}</span></div>
     ${g.items.map((q, i) => `<div class="card qcard ${q.done ? "done" : ""}" data-q="${g.kind}:${i}">
-      <div class="qhead"><b>${q.done ? "✔ " : ""}${esc(q.text)}</b><span class="qxp">${q.claimed ? "ODEBRANO " : ""}+${q.xp} XP<br>${"★".repeat(q.diff)}${"☆".repeat(3 - q.diff)}</span></div>
+      <div class="qhead"><b>${q.done ? ic("check", 17) + " " : ""}${esc(q.text)}</b><span class="qxp">${q.claimed ? "ODEBRANO " : ""}+${q.xp} XP<br><span class="qstars">${ic("star", 13).repeat(q.diff)}${ic("star0", 13).repeat(3 - q.diff)}</span></span></div>
       <div class="pbar"><i style="width:${Math.min(100, 100 * q.prog / q.target)}%;background:${q.done ? "var(--green)" : "var(--cyan)"}"></i></div>
       <div class="muted small" style="margin-top:4px">${q.prog} / ${q.target}${q.ex && !q.done ? " · dotknij, aby przejść do ćwiczenia" : ""}</div></div>`).join("")}`).join("") +
     `<div class="muted small" style="padding:6px">Zadania z ćwiczeniami dotyczą Twoich najsłabszych partii ciała (najniższe poziomy w Postać → Atrybuty). Wymagania są dobierane do Twoich rekordów; seria będąca wielokrotnością wymogu liczy się kilka razy. Nagroda trafia na konto automatycznie.</div>`;
@@ -531,20 +533,20 @@ function histItem(x) {
   const ls = x.lines || [], more = ls.length > HIST_LINES ? ls.length - (HIST_LINES - 1) : 0;
   const shown = more ? ls.slice(0, HIST_LINES - 1) : ls;
   return `<div class="item tap hitem" data-i="${x.i}"><span class="muted small" style="flex:none;width:38px">${x.time || ""}</span>
-    <div class="nm"><b>${x.dungeon ? "⚔ " : ""}${esc(x.name)}</b>
+    <div class="nm"><b>${x.dungeon ? ic("swords", 15) + " " : ""}${esc(x.name)}</b>
     ${shown.length ? `<div class="sets-lines">${shown.map(l => `<span>${esc(l)}</span>`).join("")}${more ? `<span class="muted">+ jeszcze ${more} (dotknij)</span>` : ""}</div>` : ""}
-    ${x.recs.length ? `<span class="small gold">★ ${esc(x.recs.join(", "))}</span>` : ""}</div>
+    ${x.recs.length ? `<span class="small gold">${ic("star", 13)} ${esc(x.recs.join(", "))}</span>` : ""}</div>
     <div style="flex:none;text-align:right"><b class="green">+${x.xp + x.bonus}</b>${x.bonus ? `<div class="muted small">bonus ${x.bonus}</div>` : ""}${x.nsets > 1 ? `<div class="muted small">${x.nsets} serii</div>` : ""}</div></div>`;
 }
 function entrySheet(i, after) {
   const e = call("entry", i);
   if (!e.ok) return infoSheet("Wpis", e.error);
-  sheet(`<h2>${e.dungeon ? "⚔ " : ""}${esc(e.name)}</h2><div class="muted small">${esc(e.date)}${e.time ? ", godz. " + esc(e.time) : ""}</div>
+  sheet(`<h2>${e.dungeon ? ic("swords", 20) : ""}${esc(e.name)}</h2><div class="muted small">${esc(e.date)}${e.time ? ", godz. " + esc(e.time) : ""}</div>
     ${e.sets.length ? `<div class="list sets" style="margin-top:10px">${e.sets.map((s, k) => `<div class="item"><span class="muted" style="flex:none;width:26px">${k + 1}.</span><div class="nm">${esc(s)}</div></div>`).join("")}</div>` : ""}
     ${e.summary.map(s => `<div class="small" style="margin-top:6px">${esc(s)}</div>`).join("")}
     <div class="card" style="margin-top:10px"><div class="row"><b class="grow">XP z tego wpisu</b><b class="green" style="flex:none">+${e.xp}</b></div>
       ${e.xp_rows.map(([l, v]) => `<div class="row small"><span class="grow muted">${esc(l)}</span><span style="flex:none">+${v}</span></div>`).join("")}</div>
-    ${e.recs.length ? `<div class="small gold">★ Rekordy: ${esc(e.recs.join(", "))}</div>` : ""}
+    ${e.recs.length ? `<div class="small gold">${ic("star", 14)} Rekordy: ${esc(e.recs.join(", "))}</div>` : ""}
     <div class="btns">${e.quest ? "" : `<button class="danger" id="eundo">Cofnij ten wpis…</button>`}<button id="ex">Zamknij</button></div>`, s => {
     $("#ex", s).onclick = closeSheet;
     if ($("#eundo", s)) $("#eundo", s).onclick = () => askUndo(i, after);
@@ -581,18 +583,18 @@ function renderCalendar(seg) {
   if (!S.calSel) S.calSel = today();
   const cells = [];
   c.days.forEach((d, k) => {
-    const icons = (d.rec ? "★" : "") + (d.dg ? "⚔" : "");
+    const icons = (d.rec ? ic("star", 10) : "") + (d.dg ? ic("swords", 10) : "");
     cells.push(`<button class="cday k-${d.kind}${d.kind === "train" ? " l" + d.lvl : ""}${d.inm ? "" : " out"}${d.today ? " now" : ""}${d.d === S.calSel ? " sel" : ""}" data-day="${d.d}">
       <b>${d.day}</b>${icons ? `<i>${icons}</i>` : ""}${d.xp > 0 ? `<small>+${d.xp}</small>` : d.kind === "rest" ? `<small class="rg">reg.</small>` : ""}</button>`);
     if (k % 7 === 6) { const n = c.weeks[(k - 6) / 7]; cells.push(`<div class="cweek ${n >= 3 ? "gold" : n ? "" : "muted"}"><b>${n}/7</b><small>tren.</small></div>`); }
   });
   main().innerHTML = seg + `<div class="card">
-    <div class="calnav"><button data-cm="${c.prev}" aria-label="Poprzedni miesiąc">◀</button><h2>${esc(c.title)}</h2><button data-cm="${c.next}" aria-label="Następny miesiąc">▶</button><button data-cm="" class="ghost">Dziś</button></div>
+    <div class="calnav"><button data-cm="${c.prev}" aria-label="Poprzedni miesiąc">${ic("chevL", 16)}</button><h2>${esc(c.title)}</h2><button data-cm="${c.next}" aria-label="Następny miesiąc">${ic("chevR", 16)}</button><button data-cm="" class="ghost">Dziś</button></div>
     <div class="muted small" style="margin:4px 0 8px">${esc(c.summary)}</div>
     <div class="cal">${["Pn", "Wt", "Śr", "Cz", "Pt", "So", "Nd"].map((w, i) => `<span class="${i > 4 ? "we" : ""}">${w}</span>`).join("")}<span>Tydz.</span>${cells.join("")}</div>
     <div class="legend small"><span><i class="k-train l0"></i><i class="k-train l1"></i><i class="k-train l2"></i><i class="k-train l3"></i> trening (jaśniej = więcej XP)</span>
       <span><i class="k-light"></i> lekka aktywność</span><span><i class="k-rest"></i> regeneracja</span><span><i class="k-off"></i> przerwa</span>
-      <span class="gold">★ rekord · ⚔ dungeon · złota ramka = dziś</span></div></div>
+      <span class="gold">${ic("star", 13)} rekord · ${ic("swords", 13)} dungeon · złota ramka = dziś</span></div></div>
     <div id="cday"></div>`;
   showCalDay();
   main().onclick = e => {
@@ -610,13 +612,13 @@ function showCalDay() {
     <div style="color:${CAL_KIND_FG[d.kind]};font-weight:700">${esc(d.kind_text)}</div>
     <pre class="txt muted small" style="margin-top:4px">${esc(d.text)}</pre></div>` +
     (d.items.length ? `<div class="list">${d.items.map(histItem).join("")}</div><div class="muted small" style="padding:6px 4px">Dotknij wpisu, aby zobaczyć wszystkie serie albo go cofnąć.</div>` : "") +
-    (d.recs.length ? `<div class="card gold small" style="margin-top:10px"><b>★ Rekordy tego dnia:</b>${d.recs.map(r => `<div>${esc(r)}</div>`).join("")}</div>` : "");
+    (d.recs.length ? `<div class="card gold small" style="margin-top:10px"><b>${ic("star", 14)} Rekordy tego dnia:</b>${d.recs.map(r => `<div>${esc(r)}</div>`).join("")}</div>` : "");
 }
 
 /* ---------------- DUNGEONY ---------------- */
 function getRun() { try { return JSON.parse(localStorage.getItem(pk(KEY_RUN)) || "null"); } catch (e) { return null; } }
 function setRun(o) { if (o) localStorage.setItem(pk(KEY_RUN), JSON.stringify(o)); else localStorage.removeItem(pk(KEY_RUN)); updateNavRun(); }
-function updateNavRun() { const i = $("#ndg"); if (i) i.textContent = getRun() ? "⏱" : ""; }
+function updateNavRun() { const i = $("#ndg"); if (i) i.innerHTML = getRun() ? ic("stopwatch", 13) : ""; }
 function renderDungeons() { const R = getRun(); if (R) return renderRun(R); S.dg ? renderDgPreview() : renderDgList(); }
 const DG_KEYS = (ci) => ({ "Kategoria": x => [ci(x), x.base, x.tier], "Trudność ↑": x => [x.tier, ci(x), x.base], "Trudność ↓": x => [-x.tier, ci(x), x.base],
   "Maks. XP ↓": x => [-x.est], "Rekord czasu": x => [x.rect ?? 1e12, x.name], "Nazwa": x => [x.name] });
@@ -626,7 +628,7 @@ function renderDgList() {
   main().innerHTML = `<div class="card">
     <input id="dq" type="search" placeholder="Szukaj dungeonu…" value="${esc(q.text)}">
     <div class="row" style="margin-top:8px"><select id="dcat">${opts(L.cats, q.cat, "Kategoria: wszystkie")}</select><select id="dtier">${opts(L.tiers, q.tier, "Poziom: wszystkie")}</select></div>
-    <div class="chips"><button class="chip ${q.fav ? "on" : ""}" id="dfav">★ Ulubione</button>
+    <div class="chips"><button class="chip ${q.fav ? "on" : ""}" id="dfav">${ic("fav", 15)}Ulubione</button>
       <select id="dsort" class="chip" style="width:auto">${L.sorts.map(s => `<option ${s === q.sort ? "selected" : ""}>${s}</option>`).join("")}</select></div>
     <div class="muted small" id="dcnt"></div></div>
     <div class="list" id="dlist"></div>
@@ -638,15 +640,15 @@ function renderDgList() {
     const key = DG_KEYS(ci)[q.sort] || DG_KEYS(ci)["Kategoria"];
     items.sort((a, b) => cmp(key(a), key(b)));
     $("#dcnt").textContent = `Dungeonów: ${items.length}`;
-    $("#dlist").innerHTML = items.map(x => `<div class="item tap" data-dg="${x.id}"><span class="star">${x.fav ? "★" : ""}</span>
+    $("#dlist").innerHTML = items.map(x => `<div class="item tap" data-dg="${x.id}"><span class="star">${x.fav ? ic("fav", 16) : ""}</span>
       <div class="nm"><b class="${pl(x.tier)}" style="color:${x.color}">${esc(x.name)}</b><span class="muted small">${esc(x.cat)} · ${x.n} etapów · ~${x.xp} XP${x.rec ? " · rekord " + x.rec : ""}${x.clears ? " · pokonano " + x.clears + "×" : ""}</span></div>
-      ${x.used ? `<span class="green small" style="flex:none">✓ dziś</span>` : `<span class="muted">›</span>`}</div>`).join("") || `<div class="item muted">Brak dungeonów dla tych filtrów.</div>`;
+      ${x.used ? `<span class="green small" style="flex:none">${ic("check", 14)} dziś</span>` : `<span class="muted">›</span>`}</div>`).join("") || `<div class="item muted">Brak dungeonów dla tych filtrów.</div>`;
   };
   $("#dq").oninput = e => { q.text = e.target.value; fill(); };
   $("#dcat").onchange = e => { q.cat = e.target.value; fill(); };
   $("#dtier").onchange = e => { q.tier = e.target.value; fill(); };
   $("#dsort").onchange = e => { q.sort = e.target.value; fill(); };
-  $("#dfav").onclick = e => { q.fav = !q.fav; e.target.classList.toggle("on"); fill(); };
+  $("#dfav").onclick = e => { q.fav = !q.fav; e.currentTarget.classList.toggle("on"); fill(); };
   $("#dlist").onclick = e => { const it = e.target.closest("[data-dg]"); if (it) { S.dg = it.dataset.dg; render(); window.scrollTo(0, 0); } };
   fill();
 }
@@ -654,7 +656,7 @@ function renderDgPreview() {
   const p = call("dungeon", S.dg);
   main().innerHTML = `<button class="ghost back" id="dback">‹ Dungeony</button>
   <div class="card"><div class="row"><h2 class="grow"><span class="${pl(p.tier)}" style="color:${p.color}">${esc(p.name)}</span></h2>
-    <button class="ghost" id="dstar" style="flex:none;font-size:22px;color:${p.fav ? "var(--green)" : "var(--muted)"}">${p.fav ? "★" : "☆"}</button></div>
+    <button class="ghost icbtn" id="dstar" aria-label="Ulubione">${ic(p.fav ? "fav" : "fav0", 26)}</button></div>
     <div class="small">${esc(p.cat)} · poziom <b class="${pl(p.tier)}" style="color:${p.color}">${esc(p.tname)}</b> · sprzęt: ${esc(p.gear)}</div></div>
   <div class="list">${p.stages.map((s, i) => `<div class="item"><span class="muted" style="flex:none;width:22px">${i + 1}.</span><div class="nm">${esc(s.name)}</div><b style="flex:none">${esc(s.text)}</b></div>`).join("")}</div>
   <div class="card" style="margin-top:10px">${p.info.map(l => `<div class="small" style="margin:2px 0">${esc(l)}</div>`).join("")}</div>
@@ -677,12 +679,12 @@ function renderRun(R) {
     <div class="stopwatch" id="sw">${fmtTime(Date.now() / 1000 - run.start)}</div>
     <div class="muted small">Etap ${Math.min(run.done + 1, n)} z ${n} · zdobyte XP w tym dungeonie: ${Math.round(run.total)}</div></div>
     <div class="list">${R.stages.map((s, i) => {
-      if (i < run.done) return `<div class="item"><span class="green" style="flex:none;width:22px">✔</span><div class="nm"><b>${esc(s.name)}</b><span class="muted small">${esc(s.text)}</span></div><b class="gold" style="flex:none">+${R.xps[i] ?? ""}</b></div>`;
+      if (i < run.done) return `<div class="item"><span style="flex:none;width:22px">${ic("check", 18)}</span><div class="nm"><b>${esc(s.name)}</b><span class="muted small">${esc(s.text)}</span></div><b class="gold" style="flex:none">+${R.xps[i] ?? ""}</b></div>`;
       if (i > run.done) return `<div class="item fut"><span style="flex:none;width:22px">${i + 1}.</span><div class="nm"><b>${esc(s.name)}</b><span class="small">${esc(s.text)}</span></div></div>`;
       return `<div class="item cur"><span class="gold" style="flex:none;width:22px">${i + 1}.</span><div class="nm"><b>${esc(s.name)}</b><span class="gold">${esc(s.text)}</span>
         ${s.needs.length ? `<div class="fields">${s.needs.includes("kg") ? `<div><label for="dkg">Ciężar (kg)</label><input id="dkg" inputmode="decimal" value="${esc((R.kg || {})[i] ?? s.kg)}"></div>` : ""}
           ${s.needs.includes("t") ? `<div><label for="dt">Czas (m:ss)${s.req_t ? " *" : " – opcj."}</label><input id="dt" inputmode="text" placeholder="np. 25:30"></div>` : ""}</div>` : ""}
-        <button class="primary" id="dstage" style="margin-top:8px">Zrobione ✓</button></div></div>`;
+        <button class="primary" id="dstage" style="margin-top:8px">${ic("tick", 16)}Zrobione</button></div></div>`;
     }).join("")}</div>
     ${run.done >= n ? `<button class="primary wide" id="dfin" style="margin-top:10px">ZAKOŃCZ – ODBIERZ PREMIĘ</button>` : ""}
     <button class="danger wide" id="dgive" style="margin-top:10px">Poddaj się</button>
@@ -720,7 +722,7 @@ function finishRun(cleared) {
 function betaInfo(key, label, then) {
   const ver = String(call("header").version || ""), flag = `fitrpg_beta_info:${ver}:${key}`;
   if (!/beta/i.test(ver) || localStorage.getItem(flag)) return then && then();
-  sheet(`<h2>🧪 Funkcja eksperymentalna</h2>
+  sheet(`<h2>${ic("flask", 22)}Funkcja eksperymentalna</h2>
     <div class="small">„${esc(label)}” to nowość w wersji testowej <b>${esc(ver)}</b>. Może jeszcze nie działać zgodnie z założeniami.</div>
     <div class="muted small" style="margin-top:8px">Jeśli wolisz pewne działanie, poczekaj na pełną wersję. Jeśli coś działa nie tak, daj znać twórcy aplikacji.</div>
     <div class="btns"><button class="primary" id="bok">Rozumiem</button></div>`, s => {
@@ -743,13 +745,13 @@ function swBeep(freq = 880, ms = 120) {
 function stopwatchSheet(onUse) {
   const delay = +(localStorage.getItem(KEY_SW_DELAY) || 0);
   const W_ = { st: "idle", t0: 0, el: 0, go: 0, timer: null, lock: null, last: -1 };
-  sheet(`<h2>⏱ Stoper</h2>
+  sheet(`<h2>${ic("stopwatch", 22)}Stoper</h2>
     <div class="sw-big" id="swt">0:00.0</div>
     <div class="sw-info muted small" id="swi">Gotowy do startu</div>
     <div class="row" style="margin-top:10px"><label for="swd" class="small muted" style="flex:none">Opóźnienie startu</label>
       <select id="swd">${[0, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(v => `<option value="${v}" ${v === delay ? "selected" : ""}>${v ? v + " s" : "bez opóźnienia"}</option>`).join("")}</select></div>
     <div class="btns"><button class="primary sw-main" id="swgo">Start</button></div>
-    <div class="btns" id="swafter" hidden><button class="primary" id="swuse">✔ Wpisz czas do serii</button><button id="swreset">Od nowa</button></div>
+    <div class="btns" id="swafter" hidden><button class="primary" id="swuse">${ic("tick", 16)}Wpisz czas do serii</button><button id="swreset">Od nowa</button></div>
     <div class="btns"><button id="swx">Zamknij</button></div>`, s => {
     const T = $("#swt", s), I = $("#swi", s), GO = $("#swgo", s), AF = $("#swafter", s);
     const fmt = sec => { const m = Math.floor(sec / 60), r = sec - m * 60; return `${m}:${r < 10 ? "0" : ""}${r.toFixed(1)}`; };
@@ -799,7 +801,7 @@ function notesFlush() {
 }
 function renderNotes() {
   const n = call("notes"), max = S.filters.notes_max;
-  main().innerHTML = backBtn() + `<div class="card"><h3>📝 NOTATNIK</h3>
+  main().innerHTML = backBtn() + `<div class="card"><h3>NOTATNIK</h3>
     <div class="muted small">Miejsce na drobne rzeczy: plan na jutro, ustawienia maszyn, uwagi trenera… Zapisuje się samo i należy do profilu „${esc(activeProfile().name)}”.</div>
     <textarea id="notes" class="notes" maxlength="${max}" placeholder="Napisz coś…">${esc(n.text)}</textarea>
     <div class="row small"><span class="muted grow" id="nstat">${n.updated ? "Zapisano automatycznie · " + esc(n.updated.slice(0, 16).replace("T", " ")) : "Notatnik jest pusty"}</span><span class="muted" style="flex:none" id="ncnt">${n.text.length} / ${max}</span></div></div>`;
@@ -818,12 +820,12 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) notes
    Gdy będzie link (SUPPORT_URL), przycisk otworzy stronę wsparcia. Uwaga na przyszłość: w aplikacji ze Sklepu Play
    linki do płatności poza Google podlegają zasadom płatności - tam przycisk najlepiej ukryć (PLAN_SKLEP_PLAY_I_PRO.md). */
 function supportSheet() {
-  if (SUPPORT_URL) return sheet(`<h2>❤️ Wesprzyj twórcę</h2><div class="small">FitRPG jest darmowe i bez reklam. Jeśli chcesz, możesz wesprzeć jego rozwój - dziękuję!</div>
+  if (SUPPORT_URL) return sheet(`<h2>${ic("heart", 22)}Wesprzyj twórcę</h2><div class="small">FitRPG jest darmowe i bez reklam. Jeśli chcesz, możesz wesprzeć jego rozwój - dziękuję!</div>
     <div class="btns"><button class="primary" id="sgo">Przejdź do strony wsparcia</button></div><div class="btns"><button id="sx">Zamknij</button></div>`, s => {
     $("#sgo", s).onclick = () => { window.open(SUPPORT_URL, "_blank", "noopener"); closeSheet(); };
     $("#sx", s).onclick = closeSheet;
   });
-  sheet(`<h2>❤️ Wesprzyj twórcę</h2><div class="small">Ta funkcja jest jeszcze niedostępna.</div>
+  sheet(`<h2>${ic("heart", 22)}Wesprzyj twórcę</h2><div class="small">Ta funkcja jest jeszcze niedostępna.</div>
     <div class="muted small" style="margin-top:6px">Wkrótce pojawi się tu przycisk, którym wesprzesz rozwój FitRPG. Dziękuję, że korzystasz z aplikacji!</div>
     <div class="btns"><button id="sx">Zamknij</button></div>`, s => ($("#sx", s).onclick = closeSheet));
 }
@@ -836,26 +838,27 @@ function canAddProfile() {
   return false;
 }
 
-/* ---------------- WIĘCEJ (v2.1: od najczęściej używanych do technicznych, każda pozycja z krótkim opisem) ---------------- */
+/* ---------------- WIĘCEJ (v2.1: od najczęściej używanych do technicznych, każda pozycja z krótkim opisem) ----------------
+   v2.2.1: przy każdej pozycji własna ikona (rysunki.js: ic) zamiast emotki. */
 const MORE = () => [
-  ["MOJE POSTĘPY", [["body", "💪", "Regeneracja mięśni", "które partie są gotowe do treningu"],
-                    ["notes", "📝", "Notatnik", "Twoje notatki - zapisują się same"],
-                    ["records", "🏆", "Rekordy", "Twoje najlepsze wyniki"],
-                    ["badges", "🛡️", "Odznaki", "zdobyte medale i kolejne cele"],
-                    ["hero", "👑", "Postać", "poziom, atrybuty, wzrost i waga"],
-                    ["stats", "⚡", "Statystyki", "podsumowanie całej historii"]]],
-  ["PROFILE I PRZENOSZENIE DANYCH", [["profiles", "👥", "Profile", `aktywny: ${activeProfile().name} · zmień albo dodaj`],
-                    ["transfer", "📲", "Przekaż na inny telefon", "np. trener ↔ podopieczny, kodami QR"],
-                    ["pc", "💻", "Komputer", "dane na komputer i z powrotem (kod QR)"]]],
-  ["POLEĆ I WESPRZYJ", [["share", "📱", "Poleć aplikację", "kod QR do zainstalowania FitRPG"],
-                    ["support", "❤️", "Wesprzyj twórcę", "pomóż w rozwoju aplikacji"]]],
-  ["USTAWIENIA I POMOC", [["data", "💾", "Kopie zapasowe", "zapisz dane w pliku albo je wczytaj"],
-                    ["about", "⚙️", "Ustawienia aplikacji", "nazwa telefonu, wersja, aktualizacje, instalacja"]]]];
+  ["MOJE POSTĘPY", [["body", "battery", "Regeneracja mięśni", "które partie są gotowe do treningu"],
+                    ["notes", "notes", "Notatnik", "Twoje notatki - zapisują się same"],
+                    ["records", "trophy", "Rekordy", "Twoje najlepsze wyniki"],
+                    ["badges", "medal", "Odznaki", "zdobyte medale i kolejne cele"],
+                    ["hero", "crown", "Postać", "poziom, atrybuty, wzrost i waga"],
+                    ["stats", "chart", "Statystyki", "podsumowanie całej historii"]]],
+  ["PROFILE I PRZENOSZENIE DANYCH", [["profiles", "people", "Profile", `aktywny: ${activeProfile().name} · zmień albo dodaj`],
+                    ["transfer", "phones", "Przekaż na inny telefon", "np. trener ↔ podopieczny, kodami QR"],
+                    ["pc", "monitor", "Komputer", "dane na komputer i z powrotem (kod QR)"]]],
+  ["POLEĆ I WESPRZYJ", [["share", "share", "Poleć aplikację", "kod QR do zainstalowania FitRPG"],
+                    ["support", "heart", "Wesprzyj twórcę", "pomóż w rozwoju aplikacji"]]],
+  ["USTAWIENIA I POMOC", [["data", "disk", "Kopie zapasowe", "zapisz dane w pliku albo je wczytaj"],
+                    ["about", "gear", "Ustawienia aplikacji", "nazwa telefonu, wersja, aktualizacje, instalacja"]]]];
 function renderMore() {
   if (S.sub) return ({ hero: renderHero, pc: renderPC, body: renderBody, records: renderRecords, badges: renderBadges, stats: renderStats,
                        data: renderData, about: renderAbout, profiles: renderProfiles, transfer: renderTransfer, notes: renderNotes })[S.sub]();
   main().innerHTML = MORE().map(([title, items]) => `<div class="dayhead"><span>${title}</span></div><div class="list menu">
-    ${items.map(([k, ic, t, sub]) => `<div class="item tap" data-sub="${k}"><span class="mic">${ic}</span><div class="nm"><b>${t}</b><span class="muted small">${esc(sub)}</span></div><span class="muted">›</span></div>`).join("")}</div>`).join("");
+    ${items.map(([k, icn, t, sub]) => `<div class="item tap" data-sub="${k}"><span class="mic">${ic(icn, 26)}</span><div class="nm"><b>${t}</b><span class="muted small">${esc(sub)}</span></div><span class="muted">›</span></div>`).join("")}</div>`).join("");
   main().onclick = e => {
     const it = e.target.closest("[data-sub]"); if (!it) return;
     if (it.dataset.sub === "share") return shareApp();
@@ -877,11 +880,11 @@ function fitnessSheet(onDone) {
 }
 /* Pierwsze uruchomienie (pusty profil): trzy proste drogi. */
 function welcomeSheet() {
-  sheet(`<h2>Witaj w FitRPG! 💪</h2><div class="small">Od czego zaczynasz?</div>
+  sheet(`<h2>Witaj w FitRPG!</h2><div class="small">Od czego zaczynasz?</div>
     <div class="list menu" style="margin-top:10px">
-      <div class="item tap" data-w="hero"><span class="mic">🆕</span><div class="nm"><b>Zaczynam od zera</b><span class="muted small">uzupełnię dane postaci: płeć, wiek, wzrost, waga</span></div><span class="muted">›</span></div>
-      <div class="item tap" data-w="transfer"><span class="mic">📲</span><div class="nm"><b>Mam dane na innym telefonie</b><span class="muted small">przeniosę je kodami QR</span></div><span class="muted">›</span></div>
-      <div class="item tap" data-w="pc"><span class="mic">💻</span><div class="nm"><b>Mam dane na komputerze</b><span class="muted small">program FitRPG na komputer, kod QR</span></div><span class="muted">›</span></div></div>
+      <div class="item tap" data-w="hero"><span class="mic">${ic("sprout", 26)}</span><div class="nm"><b>Zaczynam od zera</b><span class="muted small">uzupełnię dane postaci: płeć, wiek, wzrost, waga</span></div><span class="muted">›</span></div>
+      <div class="item tap" data-w="transfer"><span class="mic">${ic("phones", 26)}</span><div class="nm"><b>Mam dane na innym telefonie</b><span class="muted small">przeniosę je kodami QR</span></div><span class="muted">›</span></div>
+      <div class="item tap" data-w="pc"><span class="mic">${ic("monitor", 26)}</span><div class="nm"><b>Mam dane na komputerze</b><span class="muted small">program FitRPG na komputer, kod QR</span></div><span class="muted">›</span></div></div>
     <div class="btns"><button id="wx">Później</button></div>`, s => {
     s.querySelector(".list").onclick = e => { const it = e.target.closest("[data-w]"); if (!it) return; closeSheet(); if (it.dataset.w === "hero") return fitnessSheet(() => openSub("hero")); openSub(it.dataset.w); };
     $("#wx", s).onclick = closeSheet;
@@ -1209,7 +1212,7 @@ function renderPC() {
   main().innerHTML = backBtn() + `<div class="card"><h3>POŁĄCZENIE Z KOMPUTEREM</h3>
     <div class="muted small">Na komputerze otwórz FitRPG → zakładka <b>Telefon</b> → <b>Pokaż kod QR</b>. Telefon i komputer muszą być w tej samej sieci Wi-Fi - dane nie wychodzą poza Twoją sieć domową.</div>
     <div class="small" style="margin-top:6px">Profil: <b>${esc(me.name)}</b> - wymiana dotyczy tylko tego profilu.${P.list.length > 1 ? " Na komputerze wybierz profil tej samej osoby (zakładka Ustawienia)." : ""}</div>
-    ${canScan ? `<div class="btns"><button class="primary" id="lscan">📷 Skanuj kod QR</button></div>`
+    ${canScan ? `<div class="btns"><button class="primary" id="lscan">${ic("camera", 18)}Skanuj kod QR</button></div>`
       : `<div class="muted small" style="margin-top:8px">Zeskanuj kod zwykłym aparatem telefonu albo wpisz adres i kod widoczne pod kodem QR. (Skaner w aplikacji działa w zainstalowanej aplikacji.)</div>`}
     <div class="fields" style="margin-top:10px"><div><label for="laddr">Adres komputera</label><input id="laddr" inputmode="url" autocomplete="off" placeholder="np. 192.168.0.200:8766" value="${esc(L ? L.addr : lm.addr || "")}"></div>
       <div><label for="lcode">Kod (6 cyfr)</label><input id="lcode" inputmode="numeric" autocomplete="off" maxlength="6" value="${esc(L ? L.code : "")}"></div></div>
@@ -1367,7 +1370,7 @@ function applyLink(r) {
   setLinkMeta(lm);
   if (r.pc_puid && addLink(me, r.pc_puid)) saveReg();
   refreshHeader(); render();
-  infoSheet("Gotowe ✔", `${r.summary}\n\nNa telefonie (profil „${me.name}”) i komputerze${r.pc_profile ? ` (profil „${r.pc_profile}”)` : ""} są teraz te same dane: wpisów ${r.entries}, XP ${r.total}.`);
+  infoSheet("Gotowe", `${r.summary}\n\nNa telefonie (profil „${me.name}”) i komputerze${r.pc_profile ? ` (profil „${r.pc_profile}”)` : ""} są teraz te same dane: wpisów ${r.entries}, XP ${r.total}.`);
 }
 /* Ustawienia aplikacji (techniczne, na dole menu Więcej): nazwa telefonu, wersja, aktualizacje, instalacja. */
 function renderAbout() {
@@ -1380,8 +1383,8 @@ function renderAbout() {
     <div class="btns"><button id="upd">Sprawdź aktualizację</button></div>
     ${S.installEvt ? `<div class="btns"><button class="primary" id="inst">Zainstaluj aplikację</button></div>` : ""}</div>
   <div class="card"><h3>INSTALACJA NA TELEFONIE</h3>
-    <div class="muted small" style="${IS_IOS ? "color:var(--text)" : ""}">📱 <b>iPhone:</b> otwórz adres aplikacji w Safari → przycisk <b>Udostępnij</b> (kwadrat ze strzałką) → <b>„Do ekranu początkowego”</b> → Dodaj. Kody QR (komputer, drugi telefon) skanuj aparatem w aplikacji - zwykły aparat otworzyłby Safari zamiast aplikacji.</div>
-    <div class="muted small" style="margin-top:4px;${IS_IOS ? "" : "color:var(--text)"}">🤖 <b>Android:</b> Chrome → menu <b>⋮</b> → <b>„Zainstaluj aplikację”</b> (albo „Dodaj do ekranu głównego”).</div></div>
+    <div class="muted small" style="${IS_IOS ? "color:var(--text)" : ""}"><b>iPhone:</b> otwórz adres aplikacji w Safari → przycisk <b>Udostępnij</b> (kwadrat ze strzałką) → <b>„Do ekranu początkowego”</b> → Dodaj. Kody QR (komputer, drugi telefon) skanuj aparatem w aplikacji - zwykły aparat otworzyłby Safari zamiast aplikacji.</div>
+    <div class="muted small" style="margin-top:4px;${IS_IOS ? "" : "color:var(--text)"}"><b>Android:</b> Chrome → menu <b>⋮</b> → <b>„Zainstaluj aplikację”</b> (albo „Dodaj do ekranu głównego”).</div></div>
   <div class="muted small" style="padding:2px 6px">Ta sama logika co w programie na komputer (rdzeń w Pythonie uruchamiany w przeglądarce). Odczyt kodów QR na iPhonie: jsQR (licencja Apache 2.0, plik jsqr_LICENSE.txt).</div>
   <div class="muted small" id="stor" style="padding:6px"></div>`;
   bindBack();
@@ -1394,14 +1397,14 @@ function renderAbout() {
 /* ---------------- PROFILE (v2.1) ----------------
    Profile są niezależne (np. podopieczni trenera personalnego): każdy ma własne dane, kopie, serie w toku, dungeon
    i wymianę z komputerem. Przekazanie i wymiana z komputerem dotyczą zawsze tylko AKTYWNEGO profilu.
-   Szybkie przełączanie: przycisk 👥 w nagłówku (profileQuick), zarządzanie: Więcej → Profile. */
+   Szybkie przełączanie: przycisk z ikoną osób w nagłówku (profileQuick), zarządzanie: Więcej → Profile. */
 const profStats = p => `${p.n ?? "?"} wpisów · ${p.xp ?? 0} XP${p.last ? " · ostatni trening " + p.last : ""}`;
-const profRows = (me, attr) => P.list.map(p => `<div class="item tap" ${attr}="${p.id}"><span class="mic ${p.id === me.id ? "gold" : "muted"}">${p.id === me.id ? "●" : "○"}</span>
+const profRows = (me, attr) => P.list.map(p => `<div class="item tap" ${attr}="${p.id}"><span class="mic">${ic(p.id === me.id ? "check" : "ring", 20)}</span>
   <div class="nm"><b>${esc(p.name)}${p.id === me.id ? ` <span class="pill on">aktywny</span>` : ""}</b><span class="muted small">${profStats(p)}</span></div><span class="muted">›</span></div>`).join("");
 function renderProfiles() {
   const me = activeProfile();
   main().innerHTML = backBtn() + `<div class="card"><h3>PROFILE</h3>
-    <div class="muted small">Każdy profil to osobna postać z własnymi treningami, XP, zadaniami i odznakami - np. dla każdego podopiecznego trenera. Dotknij profilu, aby się na niego przełączyć, zmienić nazwę albo go usunąć. Szybko przełączysz też przyciskiem 👥 w prawym górnym rogu.</div></div>
+    <div class="muted small">Każdy profil to osobna postać z własnymi treningami, XP, zadaniami i odznakami - np. dla każdego podopiecznego trenera. Dotknij profilu, aby się na niego przełączyć, zmienić nazwę albo go usunąć. Szybko przełączysz też przyciskiem ${ic("people", 16)} w prawym górnym rogu.</div></div>
     <div class="list">${profRows(me, "data-pid")}</div>
     <div class="btns"><button class="primary" id="pnew">＋ Nowy profil</button></div>`;
   bindBack();
@@ -1434,14 +1437,14 @@ function renderTransfer() {
     <div class="small">Przekazywany jest tylko aktywny profil: <b>${esc(me.name)}</b>.</div>
     <div class="muted small" style="margin-top:4px">Np. po treningu prowadzonym przez trenera. Telefony nie potrzebują internetu ani Wi-Fi.</div></div>
     <div class="list menu">
-      <div class="item tap" data-tx="send"><span class="mic">📤</span><div class="nm"><b>Ten telefon WYSYŁA</b><span class="muted small">pokaże kody QR do zeskanowania</span></div><span class="muted">›</span></div>
-      <div class="item tap" data-tx="recv"><span class="mic">📥</span><div class="nm"><b>Ten telefon ODBIERA</b><span class="muted small">włączy aparat i zeskanuje kody</span></div><span class="muted">›</span></div></div>
+      <div class="item tap" data-tx="send"><span class="mic">${ic("send", 26)}</span><div class="nm"><b>Ten telefon WYSYŁA</b><span class="muted small">pokaże kody QR do zeskanowania</span></div><span class="muted">›</span></div>
+      <div class="item tap" data-tx="recv"><span class="mic">${ic("receive", 26)}</span><div class="nm"><b>Ten telefon ODBIERA</b><span class="muted small">włączy aparat i zeskanuje kody</span></div><span class="muted">›</span></div></div>
     <div class="card" style="margin-top:10px"><h3>JAK TO ZROBIĆ</h3>
       <div class="small">1. Na telefonie z nowymi treningami wybierz <b>Ten telefon WYSYŁA</b>.<br>2. Na drugim telefonie wybierz <b>Ten telefon ODBIERA</b> i skieruj aparat na ekran pierwszego.<br>3. Gdy drugi telefon pokaże „Gotowe”, na pierwszym dotknij <b>„Drugi telefon odebrał”</b>.<br>4. Żeby oba telefony miały wszystko, powtórz to w drugą stronę.</div>
       <div class="muted small" style="margin-top:6px">Za pierwszym razem przechodzą całe dane, potem tylko zmiany - wtedy wystarczy kilka kodów.</div></div>
     <div class="card"><h3>BEZ APARATU - PRZEZ PLIK</h3>
       <div class="muted small">Gdy aparat nie łapie kodów albo danych jest bardzo dużo: wyślij plik (np. przez AirDrop, Quick Share albo komunikator) i wczytaj go na drugim telefonie.</div>
-      <div class="btns"><button id="pxfs">📄 Wyślij plik</button><button id="pxfl">📂 Wczytaj plik</button></div></div>`;
+      <div class="btns"><button id="pxfs">${ic("file", 18)}Wyślij plik</button><button id="pxfl">${ic("folder", 18)}Wczytaj plik</button></div></div>`;
   bindBack();
   $("#pxfs").onclick = pxFileSend;
   $("#pxfl").onclick = importFile;
@@ -1549,7 +1552,7 @@ async function pxSend(full) {
     <div class="qrbox"><canvas id="pxcv" width="595" height="595"></canvas></div>
     <div class="row small"><span class="grow" id="pxi"></span><span class="muted" style="flex:none">${r.delta ? "tylko zmiany" : "całe dane"} · ${r.entries} wpisów</span></div>
     ${r.delta ? `<div class="btns"><button id="pxfull">Wyślij całość</button></div><div class="muted small">„Wyślij całość”, gdy drugi telefon napisze, że brakuje wspólnego stanu.</div>` : ""}
-    <div class="btns"><button class="primary" id="pxok">✔ Drugi telefon odebrał</button><button id="pxx">Zamknij</button></div>`);
+    <div class="btns"><button class="primary" id="pxok">${ic("tick", 16)}Drugi telefon odebrał</button><button id="pxx">Zamknij</button></div>`);
   const lock = await wakeLock();
   const draw = () => {
     const cv = $("#pxcv"); if (!cv) return;
@@ -1573,7 +1576,7 @@ async function pxFileSend() {
   const r = call("px_file", pxMeta(), (await kvGet("znane:" + me.id)) || "");
   await kvWrite({ ["znane:" + me.id]: r.known });
   const res = await saveFile(r.name, r.text);
-  if (res !== "abort") toast("Plik profilu gotowy. Na drugim telefonie: Więcej → Przekaż na inny telefon → 📂 Wczytaj plik.", 5000);
+  if (res !== "abort") toast("Plik profilu gotowy. Na drugim telefonie: Więcej → Przekaż na inny telefon → Wczytaj plik.", 5000);
 }
 function pxReceive() {
   if (getRun()) return toast("Najpierw zakończ trwający dungeon.", 4000);
@@ -1657,14 +1660,14 @@ async function pxFinish(me, choice, a) {
     const id = await createProfile(r.name, r.new_data, a.uid ? [a.uid] : [], r.known);
     await switchProfile(id);
     S.tab = "train"; S.sub = null; render();
-    return infoSheet("Gotowe ✔", `Zapisano nowy profil „${r.name}” i przełączono na niego.`);
+    return infoSheet("Gotowe", `Zapisano nowy profil „${r.name}” i przełączono na niego.`);
   }
   addLink(me, a.uid);
   await kvWrite({ ["znane:" + me.id]: r.known });
   await saveReg();
   if (choice === "none") return;
   refreshHeader(); render();
-  infoSheet("Gotowe ✔", `${r.summary}\n\nProfil „${me.name}”: wpisów ${r.entries}, XP ${r.total}.`);
+  infoSheet("Gotowe", `${r.summary}\n\nProfil „${me.name}”: wpisów ${r.entries}, XP ${r.total}.`);
 }
 
 /* ---------------- instalacja i aktualizacje (PWA) ---------------- */
