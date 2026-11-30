@@ -421,16 +421,65 @@ def quests():
 # --------------------------------------------------------------------------------------
 #  HISTORIA I COFANIE
 # --------------------------------------------------------------------------------------
+def _set_groups(ex, sets):
+    """Serie wpisu po kolei, identyczne serie obok siebie połączone: ["3 × 8 powt. × 60 kg", "10 powt. × 50 kg"]."""
+    out = []
+    for s in C.norm_sets(sets):
+        t = set_text(ex, s)
+        if out and out[-1][1] == t:
+            out[-1][0] += 1
+        else:
+            out.append([1, t])
+    return [(f"{n} × {t}" if n > 1 else t) for n, t in out]
+
+
 def _hist_item(i, h):
-    """Wpis historii do listy (Historia, dzień w kalendarzu)."""
+    """Wpis historii do listy (Historia, dzień w kalendarzu). v2.1.1: każda inna seria w osobnej linii."""
     ex = C.EX_BY_ID.get(h.get("ex"))
-    summ = "; ".join(set_text(ex, C.norm_sets([s])[0]) for s in h["sets"][:3]) if ex else ""
-    if ex and len(h["sets"]) > 3:
-        summ += f"; … ({len(h['sets'])} serii)"
+    lines = _set_groups(ex, h["sets"]) if ex else []
     t = h.get("ts", "")
     return dict(i=i, date=h["date"], time=t[11:16] if t[:10] == h["date"] else "", name=C.entry_name(h),
-                sets=summ, xp=round(h.get("xp", 0)), bonus=int(h.get("bonus", 0)), recs=h.get("records", []),
+                lines=lines, nsets=len(h["sets"]), sets="; ".join(lines), xp=round(h.get("xp", 0)),
+                bonus=int(h.get("bonus", 0)), recs=h.get("records", []),
                 dungeon=bool(h.get("dungeon")), quest=C.Engine.is_quest_bonus(h))
+
+
+def entry(i):
+    """Szczegóły wpisu (dotknięcie w Historii / kalendarzu): każda seria osobno, podsumowanie, skąd XP."""
+    i, hist = int(i), _d()["history"]
+    if not 0 <= i < len(hist):
+        return _j(dict(ok=False, error="Brak takiego wpisu."))
+    h = hist[i]
+    ex = C.EX_BY_ID.get(h.get("ex"))
+    sets = C.norm_sets(h["sets"]) if ex else []
+    rows = [set_text(ex, s) for s in sets]
+    summ = []
+    if ex and sets:
+        f = C.fmt
+        if ex.mode == "R":
+            reps = sum(s["reps"] for s in sets)
+            vol = sum(s["reps"] * s["kg"] for s in sets)
+            summ.append(f"Serii: {len(sets)} · powtórzeń razem: {reps}")
+            if vol:
+                summ.append(f"Objętość: {f(vol)} kg (powtórzenia × ciężar) · największy ciężar: {f(max(s['kg'] for s in sets))} kg")
+        elif ex.mode == "H":
+            summ.append(f"Serii: {len(sets)} · czas razem: {C.fmt_time(sum(s['t'] for s in sets))}")
+        else:
+            d_, t_ = sum(s["d"] for s in sets), sum(s["t"] for s in sets)
+            summ.append(f"Serii: {len(sets)}" + (f" · dystans razem: {C.fmt_dist(d_)}" if d_ else "") +
+                        (f" · czas razem: {C.fmt_time(t_)}" if t_ else ""))
+    src = h.get("xp_src") or {}
+    xp_rows = [[lab, int(round(src.get(k, 0) or 0))] for k, lab in (("set", "za serie"), ("pr", "rekordy"),
+                                                                       ("progress", "progres"), ("discovery", "nowe ćwiczenie"))
+               if src.get(k)]
+    if not ex:
+        xp_rows = [["nagroda", int(h.get("bonus", 0))]]
+    elif not xp_rows:
+        xp_rows = [["za serie", round(h.get("xp", 0))]] + ([["premie", int(h.get("bonus", 0))]] if h.get("bonus") else [])
+    t = h.get("ts", "")
+    return _j(dict(ok=True, i=i, name=C.entry_name(h), date=h["date"], time=t[11:16] if t[:10] == h["date"] else "",
+                   sets=rows, summary=summ, xp=round(h.get("xp", 0)) + int(h.get("bonus", 0)), xp_rows=xp_rows,
+                   recs=h.get("records", []), dungeon=bool(h.get("dungeon")), quest=C.Engine.is_quest_bonus(h)))
 
 
 def history(limit=400):
@@ -550,9 +599,11 @@ def profile():
     refs = (f"Wzorcowe maksimum: wyciskanie leżąc ≈ {en.ref_1rm(C.EX_BY_ID[1]):.0f} kg · przysiad ≈ "
             f"{en.ref_1rm(C.EX_BY_ID[201]):.0f} kg · pompki ≈ {en.model_reps(C.EX_BY_ID[26]):.0f} powt. · "
             f"podciąganie ≈ {en.model_reps(C.EX_BY_ID[75]):.0f} powt.")
+    trainings = sum(1 for h in d["history"] if h.get("ex") in C.EX_BY_ID)
     return _j(dict(profile=dict(name=p.get("name"), sex=p.get("sex"), age=p.get("age"), height=p.get("height"),
                                 weight=p.get("weight"), bodyfat=p.get("bodyfat") or "", muscle=p.get("muscle") or "",
-                                configured=bool(p.get("configured"))), bars=bars, refs=refs,
+                                configured=bool(p.get("configured")), fitness=C.fitness_level(d)),
+                   trainings=trainings, fit_fade=C.FIT_FADE, fit_texts=[C.FIT_TEXT[k] for k in range(1, 6)], bars=bars, refs=refs,
                    weights=[f"{w['date']}: {C.fmt(w['weight'])} kg" for w in d.get("weight_log", [])[-6:]]))
 
 
@@ -569,12 +620,28 @@ def save_profile(vals_json):
     p = d["profile"]
     if not p.get("configured") or abs(weight - float(p["weight"])) > 1e-9:
         d["weight_log"].append({"date": date.today().isoformat(), "weight": weight})
+    fit_old, was_conf = C.fitness_level(d), bool(p.get("configured"))
     p.update(name=str(v.get("name") or "").strip() or "Bohater", sex="K" if v.get("sex") == "K" else "M", age=age,
              height=height, weight=weight, bodyfat=bf, muscle=mu, configured=True,
              updated=datetime.now().isoformat(timespec="seconds"))
+    if str(v.get("fitness") or "") in ("1", "2", "3", "4", "5"):       # v2.1.1: samoocena sprawności (początek)
+        p["fitness"] = int(v["fitness"])
     _en().rebaseline_profile()
+    if C.fitness_level(d) != fit_old or not was_conf:                 # nowa samoocena / pierwszy profil bohatera:
+        C.regen_quests_if_fresh(d, date.today(), _en())               # zadania od nowa, ale tylko bez treningów
     S["store"].save()
     return _j(dict(ok=True))
+
+
+def set_fitness(level):
+    """Samoocena sprawności 1-5 (powitanie / nowy profil): trudność pierwszych zadań, póki aplikacja nie pozna Twoich
+    wyników. Zadania losowane od nowa tylko wtedy, gdy profil nie ma jeszcze treningów."""
+    d = _d()
+    d["profile"]["fitness"] = min(5, max(1, int(level)))
+    d["profile"]["updated"] = datetime.now().isoformat(timespec="seconds")
+    regen = C.regen_quests_if_fresh(d, date.today(), _en())
+    S["store"].save()
+    return _j(dict(ok=True, regen=regen))
 
 
 def records(text=""):

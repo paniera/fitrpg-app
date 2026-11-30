@@ -101,6 +101,14 @@ pre.txt { white-space: pre-wrap; font: inherit; margin: 0; }
 
 /* platyna: opalizujący napis (jak pasy na medalu) - wyraźnie inna niż srebro */
 .plat { background: linear-gradient(90deg, #e4a3ff, #86b6ff 50%, #6ee0b2); -webkit-background-clip: text; background-clip: text; color: transparent !important; }
+/* elita (v2.1.1): ognisty napis - czerwień, pomarańcz i złoto z blaskiem, powoli przesuwający się połysk */
+.elite { background: linear-gradient(110deg, transparent 42%, rgba(255, 255, 240, .95) 50%, transparent 58%),
+    linear-gradient(90deg, #ff2f45, #ff8a1f 28%, #ffd447 50%, #ff8a1f 72%, #ff2f45);
+  background-size: 250% 100%, 100% 100%; background-repeat: no-repeat;
+  -webkit-background-clip: text; background-clip: text; color: transparent !important; font-weight: 800; letter-spacing: .2px;
+  filter: drop-shadow(0 0 5px rgba(255, 90, 30, .9)); animation: elite-shine 2.8s ease-in-out infinite; }
+@keyframes elite-shine { from { background-position: 160% 0, 0 0; } to { background-position: -60% 0, 0 0; } }
+@media (prefers-reduced-motion: reduce) { .elite { animation: none; } }
 
 /* nagłówek: dotknięcie otwiera Postać */
 #top { cursor: pointer; }
@@ -173,6 +181,9 @@ button:disabled { opacity: .5; }
 .pxgrid { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 6px; }
 .pxgrid i { width: 12px; height: 12px; border-radius: 3px; background: var(--card); border: 1px solid var(--line); }
 .pxgrid i.on { background: var(--green); border-color: var(--green); }
+/* v2.1.1: serie wpisu w historii - każda inna seria w osobnej linii */
+.sets-lines { display: flex; flex-direction: column; font-size: 13px; line-height: 1.35; color: #c3c8da; margin-top: 2px; }
+.sets-lines span { display: block; }
 
 #toast { position: fixed; left: 50%; bottom: calc(76px + var(--safe-b)); transform: translateX(-50%); z-index: 30; background: #262b3a; border: 1px solid var(--line); padding: 10px 16px; border-radius: 12px; max-width: 90vw; }
 #update { position: fixed; top: 0; left: 0; right: 0; z-index: 40; background: var(--gold); color: #1b1606; font-weight: 700; padding: 12px; text-align: center; }

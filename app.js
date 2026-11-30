@@ -5,7 +5,7 @@
    (animowany kod QR - fitrpg_przekaz.py, odczyt aparatem: BarcodeDetector albo jsqr.js). Trwający dungeon jest
    zapamiętany osobno (można go dokończyć po zamknięciu aplikacji). */
 "use strict";
-const APP_VERSION = "2.1-mobile-20261129-f2e1d724";            // podmieniane przez zbuduj_mobile.py
+const APP_VERSION = "2.1.1-mobile-20261130-aeafd55b";            // podmieniane przez zbuduj_mobile.py
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
 const PY_FILES = ["fitrpg_core.py", "fitrpg_sync.py", "fitrpg_qrkod.py", "fitrpg_przekaz.py", "fitrpg_web.py"];
 const KEY = "fitrpg_dane", KEY_PEND = "fitrpg_serie", KEY_SYNC = "fitrpg_sync", KEY_RUN = "fitrpg_dungeon";
@@ -31,7 +31,7 @@ const words = s => norm(s).split(/\s+/).filter(Boolean);
 const pad2 = n => String(n).padStart(2, "0");
 const fmtTime = sec => { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60; return h ? `${h}:${pad2(m)}:${pad2(s)}` : `${m}:${pad2(s)}`; };
 const countdown = hours => { let s = Math.max(0, Math.round(hours * 3600)); const d = Math.floor(s / 86400); s %= 86400; return (d ? d + " d " : "") + `${pad2(Math.floor(s / 3600))}:${pad2(Math.floor(s % 3600 / 60))}:${pad2(s % 60)}`; };
-const pl = tier => (tier === 4 ? "plat" : "");                  // platyna: opalizujący napis (style.css)
+const pl = tier => (tier === 4 ? "plat" : tier === 5 ? "elite" : "");   // platyna: opalizujący napis, elita: ognisty (style.css)
 const cmp = (a, b) => { for (let i = 0; i < a.length; i++) { if (a[i] < b[i]) return -1; if (a[i] > b[i]) return 1; } return 0; };
 
 function call(fn, ...args) {
@@ -174,24 +174,71 @@ function addLink(p, uid) {
 }
 
 /* ---------------- start ---------------- */
+/* Start (v2.1.1): silnik Pythona (Pyodide, ok. 10 MB) pobiera się tylko za pierwszym razem - potem jest w pamięci
+   telefonu, ale przy każdym otwarciu aplikacji musi się uruchomić (kilka sekund, zależnie od telefonu). Pliki gry
+   i dane wczytują się w tym czasie równolegle. */
+const KEY_ENGINE = "fitrpg_silnik_gotowy";
+async function engineCached() {
+  if (!localStorage.getItem(KEY_ENGINE)) return false;
+  try { return !("caches" in window) || !!(await caches.match(PYODIDE + "pyodide.asm.wasm")); } catch (e) { return true; }
+}
+/* Skompilowany kod gry (.pyc) zapamiętany po pierwszym uruchomieniu danej wersji: przy następnych startach Python nie
+   kompiluje fitrpg_core.py (ok. 270 KB) od nowa. Tryb „unchecked-hash” - plik jest ważny bez porównywania dat, a
+   przy nowej wersji aplikacji (inny APP_VERSION) kompiluje się raz od nowa. */
+const pycName = (py, f) => `/home/pyodide/__pycache__/${f.replace(/\.py$/, "")}.${py.runPython("import sys; sys.implementation.cache_tag")}.pyc`;
+async function pycRestore(py) {
+  if (DB.ls) return false;
+  try {
+    const got = await Promise.all(PY_FILES.map(f => kvGet(`pyc:${APP_VERSION}:${f}`)));
+    if (got.some(x => !x)) return false;
+    py.FS.mkdirTree("/home/pyodide/__pycache__");
+    PY_FILES.forEach((f, k) => py.FS.writeFile(pycName(py, f), got[k]));
+    return true;
+  } catch (e) { return false; }
+}
+async function pycSave(py) {
+  if (DB.ls) return;
+  try {
+    py.runPython(`import py_compile, importlib.util\nfor f in ${JSON.stringify(PY_FILES)}:\n    p = "/home/pyodide/" + f\n` +
+      `    py_compile.compile(p, cfile=importlib.util.cache_from_source(p), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)`);
+    const puts = {}, old = (await kvKeys("pyc:")).filter(k => !k.startsWith(`pyc:${APP_VERSION}:`));
+    PY_FILES.forEach(f => (puts[`pyc:${APP_VERSION}:${f}`] = py.FS.readFile(pycName(py, f))));
+    await kvWrite(puts, old);
+  } catch (e) { console.warn("pyc:", e); }
+}
 async function boot() {
   registerSW();
-  const msg = t => ($("#loader-msg").textContent = t);
+  const msg = t => ($("#loader-msg").textContent = t), t0 = performance.now(), T = {};
+  const mark = k => (T[k] = Math.round(performance.now() - t0));
   try {
-    msg("Pobieranie silnika Python…");
-    await new Promise((ok, err) => { const s = document.createElement("script"); s.src = PYODIDE + "pyodide.js"; s.onload = ok; s.onerror = () => err(new Error("Nie można pobrać silnika (brak internetu przy pierwszym uruchomieniu?)")); document.head.appendChild(s); });
-    const py = await loadPyodide({ indexURL: PYODIDE });
-    msg("Wczytywanie logiki gry…");
-    for (const f of PY_FILES) {
+    const cached = await engineCached();
+    msg(cached ? "Uruchamianie silnika gry…" : "Pobieranie silnika gry (ok. 10 MB)…");
+    $("#loader-note").textContent = cached
+      ? "Silnik gry jest już w telefonie - start trwa kilka sekund, zależnie od telefonu."
+      : "Pierwsze uruchomienie może potrwać dłużej. Potem aplikacja startuje szybciej i działa także bez internetu.";
+    const files = Promise.all(PY_FILES.map(async f => {                  // równolegle z silnikiem
       const r = await fetch(f, { cache: "no-cache" });   // zawsze sprawdź nowszą wersję (bez internetu odpowiada service worker)
       if (!r.ok) throw new Error("Brak pliku " + f);
-      py.FS.writeFile("/home/pyodide/" + f, await r.text());
-    }
+      return [f, await r.text()];
+    }));
+    const data = loadProfiles();
+    await new Promise((ok, err) => { const s = document.createElement("script"); s.src = PYODIDE + "pyodide.js"; s.onload = ok; s.onerror = () => err(new Error("Nie można pobrać silnika (brak internetu przy pierwszym uruchomieniu?)")); document.head.appendChild(s); });
+    const py = await loadPyodide({ indexURL: PYODIDE });
+    mark("silnik");
+    msg("Wczytywanie logiki gry…");
+    const json = await data;                                            // także: baza IndexedDB gotowa
+    for (const [f, text] of await files) py.FS.writeFile("/home/pyodide/" + f, text);
+    const fast = await pycRestore(py);
     py.runPython("import sys\nif '/home/pyodide' not in sys.path: sys.path.insert(0, '/home/pyodide')");
     W = py.pyimport("fitrpg_web");
+    mark("logika");
     msg("Wczytywanie Twoich danych…");
-    const json = await loadProfiles();
     const r = JSON.parse(W.boot(json, persist));
+    mark("dane");
+    localStorage.setItem(KEY_ENGINE, "1");
+    S.start = Object.assign(T, { kod: fast ? "z pamięci" : "kompilowany" });   // czasy startu (diagnostyka)
+    console.info("FitRPG start (ms):", T);
+    if (!fast) setTimeout(() => pycSave(py), 4000);                    // następny start szybszy
     S.filters = call("filters");
     S.T = S.filters.tiers;
     S.q.sort = S.filters.sorts[0];
@@ -205,6 +252,7 @@ async function boot() {
     render();
     if (after) after();
     else if (!r.configured) welcomeSheet();          // pierwsze uruchomienie: od czego zacząć
+    document.addEventListener("click", navArm, true);   // strzałka „wstecz” cofa w aplikacji (po pierwszym dotknięciu)
     setInterval(tick, 30000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
     if (bc) bc.onmessage = e => { if (e.data && (e.data.t === "profile" || e.data.id === P.active)) location.reload(); };   // zmiany w innej karcie
@@ -238,6 +286,31 @@ function refreshHeader() {
     saveReg();
   }
 }
+
+/* ---------------- przycisk „wstecz” telefonu (v2.1.1) ----------------
+   Systemowa strzałka Androida (i gest „wstecz”) cofa w aplikacji zamiast ją zamykać: zamyka okno, wraca z ćwiczenia
+   do listy, z ekranu do menu Więcej, z innej zakładki do Treningu. Na ekranie głównym pierwsze naciśnięcie pokazuje
+   podpowiedź, drugie (w ciągu 2 s) zamyka aplikację. Wpis w historii przeglądarki dodawany po dotknięciu ekranu -
+   przeglądarka pomija wpisy dodane bez udziału użytkownika. */
+const NAV = { armed: false, exitAt: 0 };
+function navArm() { if (!NAV.armed) { NAV.armed = true; history.pushState({ fitrpg: 1 }, ""); } }
+function goBack() {
+  if (!$("#modal").hidden) { closeSheet(); return true; }
+  if (S.tab === "train" && S.ex) { S.ex = null; render(); return true; }
+  if (S.tab === "dungeons" && S.dg && !getRun()) { S.dg = null; render(); return true; }
+  if (S.tab === "more" && S.sub) { S.sub = null; render(); window.scrollTo(0, 0); return true; }
+  if (S.tab !== "train") { S.tab = "train"; S.sub = null; S.ex = null; S.dg = null; render(); window.scrollTo(0, 0); return true; }
+  return false;
+}
+window.addEventListener("popstate", () => {
+  if (!NAV.armed) return;
+  NAV.armed = false;
+  if (goBack()) return navArm();
+  if (Date.now() - NAV.exitAt < 2000) return history.back();          // drugie naciśnięcie: wyjście z aplikacji
+  NAV.exitAt = Date.now();
+  toast("Naciśnij „wstecz” jeszcze raz, aby zamknąć aplikację.", 2000);
+  navArm();
+});
 
 /* ---------------- nawigacja ---------------- */
 function openSub(sub) { S.tab = "more"; S.sub = sub; S.ex = null; S.dg = null; render(); window.scrollTo(0, 0); }
@@ -349,7 +422,7 @@ function renderExercise() {
     ${x.quests.map(q => `<div class="quest-banner">◆ Zadanie ${q.kind}: ${esc(q.text)} (postęp ${q.prog} / ${q.target})</div>`).join("")}
     <div class="muted small">${esc(x.tags)}</div>
     ${x.recs.length ? `<div class="small cyan" style="margin-top:6px">★ Rekordy: ${x.recs.map(r => esc(r.label) + ": " + esc(r.value)).join(" · ")}</div>` : `<div class="small muted" style="margin-top:6px">Brak rekordów - pierwszy zapis ustanowi punkt odniesienia.</div>`}
-    ${x.medal ? `<div class="row small exmedal">${drawMedal(S.T, x.medal.tier, x.medal.icon, x.medal.earned, 12)}<span class="grow" style="color:${x.medal.color};font-weight:600">${esc(x.medal.text)}</span></div>` : ""}
+    ${x.medal ? `<div class="row small exmedal">${drawMedal(S.T, x.medal.tier, x.medal.icon, x.medal.earned, 12)}<span class="grow ${pl(x.medal.tier)}" style="color:${x.medal.color};font-weight:600">${esc(x.medal.text)}</span></div>` : ""}
   </div>
   <div class="card">
     <h3>DODAJ SERIE</h3>
@@ -446,11 +519,30 @@ function renderQuests() {
 }
 
 /* ---------------- HISTORIA: lista i kalendarz ---------------- */
+/* v2.1.1: każda inna seria w osobnej linii (identyczne połączone: „3 × 8 powt. × 60 kg”), dotknięcie - szczegóły. */
+const HIST_LINES = 5;
 function histItem(x) {
-  return `<div class="item tap" data-i="${x.i}"><span class="muted small" style="flex:none;width:38px">${x.time || ""}</span>
-    <div class="nm"><b>${x.dungeon ? "⚔ " : ""}${esc(x.name)}</b><span class="muted small">${esc(x.sets)}</span>
+  const ls = x.lines || [], more = ls.length > HIST_LINES ? ls.length - (HIST_LINES - 1) : 0;
+  const shown = more ? ls.slice(0, HIST_LINES - 1) : ls;
+  return `<div class="item tap hitem" data-i="${x.i}"><span class="muted small" style="flex:none;width:38px">${x.time || ""}</span>
+    <div class="nm"><b>${x.dungeon ? "⚔ " : ""}${esc(x.name)}</b>
+    ${shown.length ? `<div class="sets-lines">${shown.map(l => `<span>${esc(l)}</span>`).join("")}${more ? `<span class="muted">+ jeszcze ${more} (dotknij)</span>` : ""}</div>` : ""}
     ${x.recs.length ? `<span class="small gold">★ ${esc(x.recs.join(", "))}</span>` : ""}</div>
-    <div style="flex:none;text-align:right"><b class="green">+${x.xp + x.bonus}</b>${x.bonus ? `<div class="muted small">bonus ${x.bonus}</div>` : ""}</div></div>`;
+    <div style="flex:none;text-align:right"><b class="green">+${x.xp + x.bonus}</b>${x.bonus ? `<div class="muted small">bonus ${x.bonus}</div>` : ""}${x.nsets > 1 ? `<div class="muted small">${x.nsets} serii</div>` : ""}</div></div>`;
+}
+function entrySheet(i, after) {
+  const e = call("entry", i);
+  if (!e.ok) return infoSheet("Wpis", e.error);
+  sheet(`<h2>${e.dungeon ? "⚔ " : ""}${esc(e.name)}</h2><div class="muted small">${esc(e.date)}${e.time ? ", godz. " + esc(e.time) : ""}</div>
+    ${e.sets.length ? `<div class="list sets" style="margin-top:10px">${e.sets.map((s, k) => `<div class="item"><span class="muted" style="flex:none;width:26px">${k + 1}.</span><div class="nm">${esc(s)}</div></div>`).join("")}</div>` : ""}
+    ${e.summary.map(s => `<div class="small" style="margin-top:6px">${esc(s)}</div>`).join("")}
+    <div class="card" style="margin-top:10px"><div class="row"><b class="grow">XP z tego wpisu</b><b class="green" style="flex:none">+${e.xp}</b></div>
+      ${e.xp_rows.map(([l, v]) => `<div class="row small"><span class="grow muted">${esc(l)}</span><span style="flex:none">+${v}</span></div>`).join("")}</div>
+    ${e.recs.length ? `<div class="small gold">★ Rekordy: ${esc(e.recs.join(", "))}</div>` : ""}
+    <div class="btns">${e.quest ? "" : `<button class="danger" id="eundo">Cofnij ten wpis…</button>`}<button id="ex">Zamknij</button></div>`, s => {
+    $("#ex", s).onclick = closeSheet;
+    if ($("#eundo", s)) $("#eundo", s).onclick = () => askUndo(i, after);
+  });
 }
 function askUndo(i, after) {
   if (getRun()) return toast("Trwa dungeon - cofanie wpisów jest dostępne po jego zakończeniu.", 4000);
@@ -472,9 +564,9 @@ function renderHistList(seg) {
   const h = call("history", 600);
   const days = [];
   h.items.forEach(x => { if (!days.length || days[days.length - 1].date !== x.date) days.push({ date: x.date, items: [], xp: 0 }); const d = days[days.length - 1]; d.items.push(x); d.xp += x.xp + x.bonus; });
-  main().innerHTML = seg + `<div class="muted small" style="padding:0 4px 4px">Wpisów: ${h.total}. Dotknij wpisu, aby go cofnąć (znika bez śladu: XP, rekordy, odznaki, zadania).</div>` +
+  main().innerHTML = seg + `<div class="muted small" style="padding:0 4px 4px">Wpisów: ${h.total}. Dotknij wpisu, aby zobaczyć wszystkie serie (tam też cofniesz wpis).</div>` +
     days.map(d => `<div class="dayhead"><span>${d.date}</span><span class="green">+${d.xp} XP</span></div><div class="list">` + d.items.map(histItem).join("") + `</div>`).join("");
-  main().onclick = e => { const it = e.target.closest("[data-i]"); if (it) askUndo(+it.dataset.i, renderHistory); };
+  main().onclick = e => { const it = e.target.closest("[data-i]"); if (it) entrySheet(+it.dataset.i, renderHistory); };
 }
 const CAL_KIND_FG = { train: "var(--green)", light: "#8fd3b0", rest: "#86adff", off: "var(--muted)", future: "var(--muted)" };
 function renderCalendar(seg) {
@@ -503,7 +595,7 @@ function renderCalendar(seg) {
     const d = e.target.closest("[data-day]");
     if (d) { S.calSel = d.dataset.day; if (d.classList.contains("out")) S.calMonth = d.dataset.day.slice(0, 8) + "01"; render(); return; }
     const it = e.target.closest("[data-i]");
-    if (it) askUndo(+it.dataset.i, render);
+    if (it) entrySheet(+it.dataset.i, render);
   };
 }
 function showCalDay() {
@@ -511,7 +603,7 @@ function showCalDay() {
   $("#cday").innerHTML = `<div class="card"><h2>${esc(d.title)}</h2>
     <div style="color:${CAL_KIND_FG[d.kind]};font-weight:700">${esc(d.kind_text)}</div>
     <pre class="txt muted small" style="margin-top:4px">${esc(d.text)}</pre></div>` +
-    (d.items.length ? `<div class="list">${d.items.map(histItem).join("")}</div><div class="muted small" style="padding:6px 4px">Dotknij wpisu, aby go cofnąć.</div>` : "") +
+    (d.items.length ? `<div class="list">${d.items.map(histItem).join("")}</div><div class="muted small" style="padding:6px 4px">Dotknij wpisu, aby zobaczyć wszystkie serie albo go cofnąć.</div>` : "") +
     (d.recs.length ? `<div class="card gold small" style="margin-top:10px"><b>★ Rekordy tego dnia:</b>${d.recs.map(r => `<div>${esc(r)}</div>`).join("")}</div>` : "");
 }
 
@@ -640,6 +732,18 @@ function renderMore() {
     S.sub = it.dataset.sub; render(); window.scrollTo(0, 0);
   };
 }
+/* v2.1.1: samoocena sprawności (1-5) - trudność pierwszych zadań, póki aplikacja nie pozna Twoich wyników. */
+function fitnessSheet(onDone) {
+  const T = call("profile").fit_texts;
+  sheet(`<h2>Jak oceniasz swoją sprawność?</h2><div class="muted small">Dzięki temu pierwsze zadania nie będą za trudne ani za łatwe. Po kilkunastu treningach aplikacja sama dopasuje je do Twoich wyników. Zmienisz to w Więcej → Postać.</div>
+    <div class="list menu" style="margin-top:10px">${T.map((t, k) => `<div class="item tap" data-fit="${k + 1}"><span class="mic"><b>${k + 1}</b></span><div class="nm"><b>${esc(t)}</b></div><span class="muted">›</span></div>`).join("")}</div>`, s => {
+    s.querySelector(".list").onclick = e => {
+      const it = e.target.closest("[data-fit]"); if (!it) return;
+      call("set_fitness", +it.dataset.fit); closeSheet(); refreshHeader();
+      if (onDone) onDone();
+    };
+  });
+}
 /* Pierwsze uruchomienie (pusty profil): trzy proste drogi. */
 function welcomeSheet() {
   sheet(`<h2>Witaj w FitRPG! 💪</h2><div class="small">Od czego zaczynasz?</div>
@@ -648,7 +752,7 @@ function welcomeSheet() {
       <div class="item tap" data-w="transfer"><span class="mic">📲</span><div class="nm"><b>Mam dane na innym telefonie</b><span class="muted small">przeniosę je kodami QR</span></div><span class="muted">›</span></div>
       <div class="item tap" data-w="pc"><span class="mic">💻</span><div class="nm"><b>Mam dane na komputerze</b><span class="muted small">program FitRPG na komputer, kod QR</span></div><span class="muted">›</span></div></div>
     <div class="btns"><button id="wx">Później</button></div>`, s => {
-    s.querySelector(".list").onclick = e => { const it = e.target.closest("[data-w]"); if (!it) return; closeSheet(); openSub(it.dataset.w); };
+    s.querySelector(".list").onclick = e => { const it = e.target.closest("[data-w]"); if (!it) return; closeSheet(); if (it.dataset.w === "hero") return fitnessSheet(() => openSub("hero")); openSub(it.dataset.w); };
     $("#wx", s).onclick = closeSheet;
   });
 }
@@ -675,6 +779,8 @@ function renderHero() {
       <div><label>Waga (kg)</label><input id="p_weight" inputmode="decimal" value="${esc(f.weight)}"></div>
       <div><label>Tłuszcz % (opcj.)</label><input id="p_bodyfat" inputmode="decimal" value="${esc(f.bodyfat)}"></div>
       <div><label>Mięśnie % (opcj.)</label><input id="p_muscle" inputmode="decimal" value="${esc(f.muscle)}"></div>
+      ${p.trainings < p.fit_fade ? `<div style="grid-column:1/-1"><label for="p_fitness">Twoja sprawność (samoocena)</label><select id="p_fitness">${p.fit_texts.map((t, k) => `<option value="${k + 1}" ${f.fitness === k + 1 ? "selected" : ""}>${k + 1} – ${esc(t)}</option>`).join("")}</select>
+        <div class="muted small" style="margin-top:3px">Dopasowuje trudność pierwszych zadań. Po kilkunastu treningach zadania zależą już tylko od Twoich wyników.</div></div>` : ""}
     </div>
     <button class="primary wide" id="psave">Zapisz profil</button>
     <div class="muted small" style="margin-top:8px">${esc(p.refs)}</div>
@@ -686,7 +792,7 @@ function renderHero() {
   </div>`;
   bindBack();
   $("#psave").onclick = () => {
-    const v = {}; ["name", "sex", "age", "height", "weight", "bodyfat", "muscle"].forEach(k => (v[k] = $("#p_" + k).value));
+    const v = {}; ["name", "sex", "age", "height", "weight", "bodyfat", "muscle", "fitness"].forEach(k => { if ($("#p_" + k)) v[k] = $("#p_" + k).value; });
     const r = call("save_profile", JSON.stringify(v));
     if (!r.ok) return toast(r.error, 5000);
     toast("Profil zapisany."); refreshHeader(); renderHero();
@@ -759,7 +865,7 @@ function renderBadges() {
   const b = call("badges"), q = S.bq;
   main().innerHTML = backBtn() + `<div class="card">
     <div class="gold" style="font-weight:700">Zdobyte odznaki: ${b.earned} / ${b.possible} · rodziny: ${b.fam} / ${b.fams}</div>
-    <div class="small" style="margin-top:3px">${b.per.map(([n, c, col]) => `<span style="color:${col}">${n}: ${c}</span>`).join(" · ")}</div>
+    <div class="small" style="margin-top:3px">${b.per.map(([n, c, col], t) => `<span class="${pl(t)}" style="color:${col}">${n}: ${c}</span>`).join(" · ")}</div>
     <input id="bq" type="search" placeholder="Szukaj odznaki…" value="${esc(q.text)}" style="margin-top:8px">
     <div class="chips"><select id="bcat" class="chip" style="width:auto">${opts(b.cats, q.cat, "Kategoria: wszystkie")}</select>
       <button class="chip ${q.only ? "on" : ""}" id="bonly">Tylko zdobyte</button></div></div>
@@ -1209,16 +1315,19 @@ function renderTransfer() {
 }
 function newProfileSheet() {
   sheet(`<h2>Nowy profil</h2><div class="muted small">Np. imię podopiecznego. Nowy profil zaczyna od zera - po utworzeniu uzupełnij dane bohatera (płeć, wiek, wzrost, waga): XP jest liczone względem możliwości.</div>
-    <div class="fields"><div style="grid-column:1/-1"><label for="pnm">Nazwa profilu</label><input id="pnm" maxlength="60" autocomplete="off"></div></div>
+    <div class="fields"><div style="grid-column:1/-1"><label for="pnm">Nazwa profilu</label><input id="pnm" maxlength="60" autocomplete="off"></div>
+      <div style="grid-column:1/-1"><label for="pfit">Sprawność tej osoby (samoocena)</label><select id="pfit">${call("profile").fit_texts.map((t, k) => `<option value="${k + 1}" ${k === 2 ? "selected" : ""}>${k + 1} – ${esc(t)}</option>`).join("")}</select></div></div>
     <div class="btns"><button id="n0">Anuluj</button><button class="primary" id="n1">Utwórz i przełącz</button></div>`, s => {
     $("#pnm", s).focus();
     $("#n0", s).onclick = closeSheet;
     $("#n1", s).onclick = async () => {
       const name = $("#pnm", s).value.trim();
       if (!name) return toast("Wpisz nazwę profilu.");
+      const fit = +$("#pfit", s).value;
       closeSheet();
       const id = await createProfile(name);
       await switchProfile(id);
+      call("set_fitness", fit);                     // trudność pierwszych zadań tej osoby
       openSub("hero");
       toast(`Profil „${name}” utworzony - uzupełnij dane bohatera.`, 4500);
     };
@@ -1424,14 +1533,17 @@ async function pxFinish(me, choice, a) {
 window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); S.installEvt = e; });
 function registerSW() {
   if (!("serviceWorker" in navigator)) return;
-  let reloading = false;
+  let reloading = false, requested = false;
   navigator.serviceWorker.register("sw.js").then(reg => {
-    const offer = w => { const u = $("#update"); u.hidden = false; u.onclick = () => w.postMessage("skipWaiting"); };
+    const offer = w => { const u = $("#update"); u.hidden = false; u.onclick = () => { requested = true; w.postMessage("skipWaiting"); }; };
     if (reg.waiting && navigator.serviceWorker.controller) offer(reg.waiting);
     reg.addEventListener("updatefound", () => { const w = reg.installing; w.addEventListener("statechange", () => { if (w.state === "installed" && navigator.serviceWorker.controller) offer(w); }); });
     setInterval(() => reg.update(), 3600 * 1000);
   }).catch(e => console.warn("SW:", e));
-  navigator.serviceWorker.addEventListener("controllerchange", () => { if (!reloading) { reloading = true; location.reload(); } });
+  // przeładowanie tylko po dotknięciu paska „Dostępna nowa wersja” (v2.1.1). Wcześniej przy PIERWSZYM uruchomieniu
+  // świeżo zainstalowany service worker przejmował stronę i aplikacja sama się przeładowywała - wyglądało to jak
+  // ponowne pobieranie silnika zaraz po pierwszym przełączeniu zakładek.
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (requested && !reloading) { reloading = true; location.reload(); } });
 }
 
 boot();

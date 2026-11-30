@@ -1,14 +1,25 @@
 /* FitRPG MOBILE - service worker: działanie bez internetu i aktualizacje.
    Pliki aplikacji: pamięć podręczna wersji (VERSION podmieniane przez zbuduj_mobile.py - nowa wersja = nowa pamięć).
    Silnik Pyodide z CDN: osobna, trwała pamięć (pobierany raz). */
-const VERSION = "fitrpg-mobile-f2e1d724";
+const VERSION = "fitrpg-mobile-aeafd55b";
 const PYODIDE_CACHE = "fitrpg-pyodide-0.26.4";
 const SHELL = ["./", "index.html", "style.css", "rysunki.js", "app.js", "fitrpg_core.py", "fitrpg_sync.py", "fitrpg_web.py",
                "fitrpg_qrkod.py", "fitrpg_przekaz.py", "jsqr.js", "jsqr_LICENSE.txt",
                "manifest.json", "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png"];
 
+const PYODIDE_URL = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
+const PYODIDE_CORE = ["pyodide.js", "pyodide.asm.js", "pyodide.asm.wasm", "python_stdlib.zip", "pyodide-lock.json"];
+
 self.addEventListener("install", e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: "reload" })))));
+  e.waitUntil(Promise.all([
+    caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: "reload" })))),
+    // v2.1.1: silnik od razu do trwałej pamięci - drugie uruchomienie już niczego nie pobiera
+    // (pierwsze otwarcie strony odbywa się jeszcze bez service workera, więc wcześniej silnik trafiał do pamięci dopiero za drugim razem)
+    caches.open(PYODIDE_CACHE).then(async c => {
+      for (const f of PYODIDE_CORE) {
+        try { if (!(await c.match(PYODIDE_URL + f))) await c.add(PYODIDE_URL + f); } catch (err) { /* bez internetu: dociągnie się przy użyciu */ }
+      }
+    })]));
 });
 
 self.addEventListener("activate", e => {

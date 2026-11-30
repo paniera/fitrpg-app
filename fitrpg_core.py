@@ -65,8 +65,8 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-APP_VERSION = "2.1"
-APP_VERSION_NAME = "2.1"         # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
+APP_VERSION = "2.1.1"
+APP_VERSION_NAME = "2.1.1"         # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
 GREEN = "#4fd88a"            # kolor komunikatu o wykonanym zadaniu (paleta interfejsu: fitrpg.py)
 APP_TITLE = f"FitRPG v{APP_VERSION_NAME} - trening jako gra RPG (telefon + komputer)"
 BASE_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
@@ -4314,13 +4314,14 @@ def req_set(ex, req):
 def quest_progress(q, data, since, until):
     k, tot, days = q["kind"], 0.0, {}
     sts = q.get("since_ts")
+    only_ex = q.get("src") == "ex"       # v2.1.1: zadania „XP z ćwiczeń” - samo XP za serie (jak w kalendarzu)
     for h in data["history"]:
         if not (since <= h["date"] <= until) or (sts and h.get("ts", "") < sts):
             continue
         ex = EX_BY_ID.get(h["ex"])
         if ex is None:
             continue
-        a = h["xp"] + h.get("bonus", 0)
+        a = h["xp"] if only_ex else h["xp"] + h.get("bonus", 0)
         days[h["date"]] = days.get(h["date"], 0.0) + a
         if k == "xp":
             tot += a
@@ -4342,6 +4343,33 @@ def _avg_day_xp(hist, today):
     return sum(by.values()) / len(by) if by else 60.0 * XP_UNIT
 
 
+# v2.1.1: samoocena sprawności (profil "fitness", 1-5) dla początkujących. Mnoży trudność zadań liczonych z wzorca
+# (ćwiczenie jeszcze niewykonywane / brak historii XP) - a przez to i nagrodę. Wpływ słabnie z każdym treningiem i znika
+# po FIT_FADE wpisach: wtedy wymagania wynikają już z Twoich wyników. 3 (lub brak oceny) = bez zmian.
+FIT_LEVELS = {1: .45, 2: .65, 3: 1.0, 4: 1.15, 5: 1.3}
+FIT_FADE = 15
+FIT_TEXT = {1: "Nie ćwiczę wcale", 2: "Ćwiczę sporadycznie", 3: "Ćwiczę 1-2 razy w tygodniu", 4: "Ćwiczę regularnie",
+            5: "Trenuję intensywnie"}
+
+
+def fitness_level(data):
+    try:
+        return min(5, max(1, int(data["profile"].get("fitness") or 3)))
+    except (TypeError, ValueError):
+        return 3
+
+
+def fitness_factor(data):
+    n = sum(1 for h in data["history"] if h.get("ex") in EX_BY_ID)
+    w = max(0.0, 1.0 - n / FIT_FADE)
+    return 1.0 + (FIT_LEVELS[fitness_level(data)] - 1.0) * w
+
+
+def _own_ref(data, ex):
+    """Czy punkt odniesienia zadania to Twoje wyniki (rekord albo wykonane serie), a nie wzorzec."""
+    return str(ex.id) in data["records"] or any(h["ex"] == ex.id for h in data["history"])
+
+
 def gen_quests(data, kind, today, engine, salt="", since_ts=None):
     daily = kind == "daily"
     start = today if daily else today - timedelta(days=today.weekday())
@@ -4353,20 +4381,28 @@ def gen_quests(data, kind, today, engine, salt="", since_ts=None):
     order = sorted(MAIN_GROUPS, key=lambda g: (group_level_key(data, g), rnd.random()))   # najsłabsze partie najpierw
     pcts = [.33, .4, .5] if daily else [.5, .6, .66]
     used = set()
+    fit = fitness_factor(data)                                     # 1.0 = bez zmian (ocena 3 albo dość treningów)
+    easy = fit < .8                                                # początkujący: też mniej serii w zadaniu
 
     def ex_quest(ex_id, n, pct, hidden):
         ex = EX_BY_ID[ex_id]
-        req = make_req(ex, quest_ref(data, ex, engine), pct, bw)
+        p = pct if _own_ref(data, ex) else pct * fit
+        req = make_req(ex, quest_ref(data, ex, engine), p, bw)
         if ex.mode in ("C", "D", "E"):
             n = 1 if daily else 2
         est = engine.evaluate(ex, [req_set(ex, req) for _ in range(n)], today, ideal=True)["base"]
-        xp = max(8.0 * XP_UNIT, est * (.5 + pct)) * (1.5 if hidden else 1.0)
-        return dict(kind="ex_sets", ex=ex_id, req=req, target=n, text=req_text(ex, req, n), diff=1 if pct <= .4 else 2 if pct <= .55 else 3,
+        xp = max(8.0 * XP_UNIT, est * (.5 + p)) * (1.5 if hidden else 1.0)
+        return dict(kind="ex_sets", ex=ex_id, req=req, target=n, text=req_text(ex, req, n), diff=1 if p <= .4 else 2 if p <= .55 else 3,
                     xp=int(round(xp / 5.0) * 5), neglect=hidden, claimed=None, since_ts=since_ts)
 
+    def n_sets():
+        if easy:
+            return rnd.choice([2, 3, 3]) if daily else rnd.choice([3, 4, 5])
+        return rnd.choice([3, 3, 4]) if daily else rnd.choice([5, 6, 8])
+
     def doable(i):      # ćwiczenie podstawowe, które wzorzec uznaje za wykonalne dla Ciebie (min. 5 powt. / 15 s)
-        ex = EX_BY_ID[i]
-        return engine.ref_time(ex) >= 15 if ex.mode == "H" else ex.mode != "R" or engine.model_reps(ex) >= 5
+        ex = EX_BY_ID[i]       # (v2.1.1: wzorzec wg samooceny sprawności - początkujący dostają łatwiejsze ćwiczenia)
+        return engine.ref_time(ex) * fit >= 15 if ex.mode == "H" else ex.mode != "R" or engine.model_reps(ex) * fit >= 5
 
     def group_pool(g):
         """Ćwiczenia na partię g: najczęściej przez Ciebie wykonywane (siłowe / izometria, partia min. 30% pracy),
@@ -4379,26 +4415,29 @@ def gen_quests(data, kind, today, engine, salt="", since_ts=None):
         return [i for i in basic if doable(i)] or [max(basic, key=lambda i: engine.model_reps(EX_BY_ID[i])
                                                        if EX_BY_ID[i].mode == "R" else 99)]
 
+    if easy:      # początkujący: najpierw partie, na które masz wykonalne ćwiczenie (podstawowe albo już robione)
+        ok = lambda g: any(doable(i) for i in BASIC[g]) or any(group_weight(EX_BY_ID[i], g) >= .3 for i in freq)   # noqa: E731
+        order = [g for g in order if ok(g)] + [g for g in order if not ok(g)]
     items, gs_used = [], []
     for g in (order[0], order[1] if not daily else order[rnd.choice([1, 2])]):
         e = rnd.choice(group_pool(g))
         used.add(e)
         gs_used.append(g)
-        items.append(ex_quest(e, rnd.choice([3, 3, 4]) if daily else rnd.choice([5, 6, 8]), rnd.choice(pcts), True))
+        items.append(ex_quest(e, n_sets(), rnd.choice(pcts), True))
     # trzecie zadanie - losowy rodzaj; gdy wypadnie ćwiczenie - kolejna najsłabsza partia
     cardio = [i for i in frequent if EX_BY_ID[i].mode in ("C", "D", "E")]
     kinds = ["ex", "xp"] + (["minutes"] if cardio else []) + ([] if daily else ["days"])
     c, diff = rnd.choice(kinds), rnd.choice([1, 2, 3])
-    avg = _avg_day_xp(hist, today)
+    avg = _avg_day_xp(hist, today) * (1.0 if hist else fit)       # bez historii: wzorzec dnia wg samooceny
     if c == "ex":
         g = next(x for x in order if x not in gs_used)
-        items.append(ex_quest(rnd.choice(group_pool(g)), rnd.choice([3, 3, 4]) if daily else rnd.choice([5, 6, 8]),
-                              rnd.choice(pcts), False))
+        items.append(ex_quest(rnd.choice(group_pool(g)), n_sets(), rnd.choice(pcts), False))
     elif c == "xp":
-        tgt = max(int((30 if daily else 150) * XP_UNIT), int(round(avg * (1 if daily else 3.0) * (.5, .8, 1.1)[diff - 1] / 10.0) * 10))
+        lo = int((30 if daily else 150) * XP_UNIT * (fit if not hist else 1.0))
+        tgt = max(lo, int(round(avg * (1 if daily else 3.0) * (.5, .8, 1.1)[diff - 1] / 10.0) * 10))
         items.append(dict(kind="xp", text=f"Zdobądź co najmniej {tgt} XP z ćwiczeń {'dzisiaj' if daily else 'w tym tygodniu'}",
                           target=tgt, diff=diff, xp=int(round(tgt * (.18 + .04 * diff) / 5.0) * 5), neglect=False, claimed=None,
-                          since_ts=since_ts))
+                          since_ts=since_ts, src="ex"))
     elif c == "minutes":
         tgt = (10, 20, 30)[diff - 1] if daily else (30, 60, 100)[diff - 1]
         items.append(dict(kind="minutes", text=f"Zrób łącznie co najmniej {tgt} minut cardio (liczą się sesje od 3 min)",
@@ -4409,8 +4448,18 @@ def gen_quests(data, kind, today, engine, salt="", since_ts=None):
         mx = max(REG_MIN_XP, int(round(avg * .4 / 5.0) * 5))
         items.append(dict(kind="days", text=f"Trenuj w co najmniej {n} różne dni w tym tygodniu (każdy dzień min. {mx} XP z ćwiczeń)",
                           target=n, min_day_xp=mx, diff=diff, xp=int(round(.15 * avg * n * (1 + .1 * (diff - 1)) / 5.0) * 5),
-                          neglect=False, claimed=None, since_ts=since_ts))
+                          neglect=False, claimed=None, since_ts=since_ts, src="ex"))
     return items
+
+
+def regen_quests_if_fresh(data, today, engine):
+    """Po zmianie samooceny sprawności: zadania od nowa, ale tylko gdy profil nie ma jeszcze treningów (nic nie przepada)."""
+    if any(h.get("ex") in EX_BY_ID for h in data["history"]) or any(
+            q.get("claimed") for qs in (data.get("quests") or {}).values() if isinstance(qs, dict) for q in qs.get("items", [])):
+        return False
+    data["quests"] = {}
+    ensure_quests(data, today, engine)
+    return True
 
 
 def ensure_quests(data, today, engine):
@@ -4440,7 +4489,7 @@ def award_quests(engine, data, today):
             q["claimed"] = today.isoformat()
             # definicja zadania przy nagrodzie: po cofnięciu treningu da się sprawdzić, czy warunek jest nadal spełniony
             tag = dict(period=kind, start=since, until=until, i=n,
-                       q={k: copy.deepcopy(q[k]) for k in ("kind", "ex", "req", "target", "min_day_xp", "since_ts", "text")
+                       q={k: copy.deepcopy(q[k]) for k in ("kind", "ex", "req", "target", "min_day_xp", "since_ts", "text", "src")
                           if k in q})
             engine.award_bonus(f"Zadanie: {q['text']}", q["xp"], today, quest_groups(q), extra={"quest": tag})
             xp += q["xp"]
