@@ -938,12 +938,6 @@ def _link_apply(data):
     return dict(ok=True, digest=dig, entries=len(_d()["history"]), total=int(_d()["total_xp"]))
 
 
-def link_apply(result_json):
-    """Dane wspólne dla obu urządzeń (wynik wymiany) zastępują dane telefonu. Zwraca skrót tych danych - przy
-    następnej wymianie komputer rozpozna wspólną bazę (przenoszenie cofnięć)."""
-    return _j(_link_apply(json.loads(result_json)))
-
-
 def link_body(meta_json):
     """Treść zapytania wymiany z komputerem (kod QR, fitrpg_qr.py). Dane telefonu nie przechodzą przez JavaScript
     (zamieniłby np. 80.0 na 80 i skrót wspólnej bazy nie zgadzałby się z komputerem)."""

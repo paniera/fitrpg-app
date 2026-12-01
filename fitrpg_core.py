@@ -66,7 +66,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 APP_VERSION = "2.3.1"
-APP_VERSION_NAME = "2.3.1 Beta"       # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
+APP_VERSION_NAME = "2.3.1 Beta 2"     # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
 MAX_PROFILES = 3                   # v2.2: limit profili (telefon i komputer) - przygotowanie pod wersję Pro
 NOTES_MAX = 20000                  # v2.2: maks. długość notatnika profilu (znaki)
 GREEN = "#4fd88a"            # kolor komunikatu o wykonanym zadaniu (paleta interfejsu: fitrpg.py)
@@ -772,6 +772,18 @@ def M(p, spec):
 
 # Pierwsza pasująca reguła wygrywa. Udziały = jak XP z ćwiczenia dzieli się między partie.
 MUSCLE_RULES = [
+    # v2.3.1: poprawki - ćwiczenia, które wcześniej wpadały w regułę innego ćwiczenia (np. „nadgarstków” w opisie
+    # Arnoldek dawało same przedramiona). Region (góra / dół / core / całe ciało) każdego zostaje ten sam.
+    M(r"^arnoldki", "B.6 T.3 C.1"),
+    M(r"deska z naprzemiennym unoszeniem", "C.7 B.15 G.15"),
+    M(r"w podporze na poręczach", "C.8 B.1 T.1"),
+    M(r"l-sit w zwisie", "C.5 F.2 P.15 B.15"),
+    M(r"podciąganie l-sit", "P.5 I.2 C.15 F.1 B.05"),
+    M(r"dragon flag", "C.9 P.1"),
+    M(r"pseudo planche", "B.4 K.3 T.2 C.1"),
+    M(r"dive bombers", "B.35 K.3 T.25 C.1"),
+    M(r"przysiady sumo", "Q.4 G.45 H.05 C.1"),
+    M(r"nordic walking", "Q.25 G.2 H.15 L.15 P.1 T.1 C.05"),
     M(r"pinch", "F.7 P.15 C.15"), M(r"farmera|suitcase", "F.4 P.2 C.2 G.1 B.1"),
     M(r"wrist roller|grippers|nadgarstków", "F1"), M(r"wall handstand hold", "B.5 T.15 C.25 F.1"),
     M(r"^l-sit", "C.5 T.2 B.15 F.15"), M(r"dead hang|zwis na drążku", "F.55 P.25 B.2"),

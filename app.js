@@ -5,7 +5,7 @@
    (animowany kod QR - fitrpg_przekaz.py, odczyt aparatem: BarcodeDetector albo jsqr.js). Trwający dungeon jest
    zapamiętany osobno (można go dokończyć po zamknięciu aplikacji). */
 "use strict";
-const APP_VERSION = "2.3.1-beta-mobile-20261201-b68d830f";            // podmieniane przez zbuduj_mobile.py
+const APP_VERSION = "2.3.1-beta-2-mobile-20261201-c6f307e4";            // podmieniane przez zbuduj_mobile.py
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
 const PY_FILES = ["fitrpg_core.py", "fitrpg_sync.py", "fitrpg_qrkod.py", "fitrpg_przekaz.py", "fitrpg_web.py"];
 const KEY = "fitrpg_dane", KEY_PEND = "fitrpg_serie", KEY_SYNC = "fitrpg_sync", KEY_RUN = "fitrpg_dungeon";
@@ -23,7 +23,7 @@ const S = { tab: "train", sub: null, ex: null, prefill: null, moreF: false,
             q: { text: "", partia: "", sprzet: "", gatunek: "", poziom: "", miejsce: "", obc: "", fav: false, done: false, sort: "" },
             pending: {}, filters: null, date: "", installEvt: null, T: null, saving: null,
             hview: "cal", calMonth: "", calSel: "", dg: null, dq: { text: "", cat: "", tier: "", sort: "", fav: false },
-            bq: { text: "", cat: "", only: false }, bodySel: null, shapes: null, timer: null };
+            bq: { text: "", cat: "", only: false }, bodySel: null, timer: null };
 const $ = (s, el = document) => el.querySelector(s);
 const main = () => $("#main");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -951,7 +951,6 @@ function renderSettings() {
     <div class="muted small" style="padding:8px 4px">Profil zmienisz w <b>Więcej → Profile</b>.</div>`;
   bindBack();
   main().onclick = e => { const it = e.target.closest("[data-sub]"); if (it) openSub(it.dataset.sub); };
-  betaInfo("ustawienia", "Ustawienia");
 }
 function renderSound() {
   const c = FX.cfg();
@@ -983,7 +982,6 @@ function renderSound() {
   }));
   $("#tvol").onclick = () => { FX.play("record"); FX.vibrate([40, 40, 90]); FX.burst("record", { y: innerHeight * .3 }); };
   $("#tsw").onclick = () => { [0, 1, 2].forEach(i => setTimeout(() => { FX.play("swCount"); FX.vibrate(40, true); }, i * 1000)); setTimeout(() => { FX.play("swGo"); FX.vibrate(200, true); }, 3000); };
-  betaInfo("dzwieki", "Dźwięki i wibracje");
 }
 
 /* ---------------- POSTAĆ ---------------- */
@@ -1098,7 +1096,6 @@ function renderBody() {
     upd();
   };
   upd(); every(1000, upd);
-  betaInfo("miesnie", "Nowa mapa mięśni");
 }
 function bodyDetail(name, s, rem, frac, what) {
   const L = [`${name}  -  zmęczenie ${Math.round(frac * 100)}%`];
@@ -1834,7 +1831,8 @@ async function installNow(after) {
   } catch (e) { console.warn(e); toast("Nie udało się otworzyć instalacji - spróbuj z menu przeglądarki (⋮).", 4000); }
 }
 function installedSheet() {
-  if (STANDALONE) return;
+  // na komputerze Chrome po instalacji sam przenosi stronę do okna aplikacji - wtedy okienko jest zbędne
+  if (STANDALONE || (window.matchMedia && matchMedia("(display-mode: standalone)").matches)) return;
   sheet(`<h2>${ic("check", 22)}Zainstalowano FitRPG</h2>
     <div class="small">Ikona FitRPG jest na ekranie głównym telefonu (czasem pojawia się po kilku sekundach). Otwieraj aplikację z ikony - działa w pełnym oknie i bez internetu. Twoje dane są te same.</div>
     <div class="muted small" style="margin-top:8px">Przeglądarka nie pozwala stronie samej przełączyć się do aplikacji. Zamknij tę kartę i dotknij ikony FitRPG.</div>

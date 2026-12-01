@@ -207,8 +207,6 @@ const ICONS = {
   sound: `<path d="M3 9.2h3.6L12 4.6v14.8l-5.4-4.6H3z" fill="#b7c0d4" stroke="#b7c0d4" stroke-width="1" stroke-linejoin="round"/>` +
     icLine("M15.2 9a4.3 4.3 0 0 1 0 6", "#5ccfee", 2.2) + icLine("M17.8 6.3a8 8 0 0 1 0 11.4", "#4fd88a", 2.2) + icLine("M20.3 3.8a11.6 11.6 0 0 1 0 16.4", "#f6bd47", 2),
   info: `<circle cx="12" cy="12" r="10" fill="#6aa8ff"/><circle cx="12" cy="7.3" r="1.6" fill="#ffffff"/><rect x="10.6" y="10.2" width="2.8" height="8" rx="1.2" fill="#ffffff"/>`,
-  vibrate: `<rect x="7.5" y="3" width="9" height="18" rx="2" fill="#b7c0d4"/><rect x="8.9" y="5" width="6.2" height="12.6" rx=".7" fill="#1d2433"/>` +
-    icLine("M4.6 8.2 3 10l1.6 2-1.6 2 1.6 1.8M19.4 8.2 21 10l-1.6 2 1.6 2-1.6 1.8", "#b48cff", 1.6),
   sparkle: `<path d="M12 2.5Q12.6 11.4 21.5 12 12.6 12.6 12 21.5 11.4 12.6 2.5 12 11.4 11.4 12 2.5z" fill="#ffd056"/><path d="M19 3.5Q19.2 5.8 21.5 6 19.2 6.2 19 8.5 18.8 6.2 16.5 6 18.8 5.8 19 3.5z" fill="#5ccfee"/>`,
   tick: icLine("M4.5 12.5l4.8 4.8L19.5 7", "currentColor", 2.8),
   close: icLine("M6.5 6.5l11 11M17.5 6.5l-11 11", "currentColor", 2.6),
