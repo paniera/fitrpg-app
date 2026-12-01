@@ -5,7 +5,7 @@
    (animowany kod QR - fitrpg_przekaz.py, odczyt aparatem: BarcodeDetector albo jsqr.js). Trwający dungeon jest
    zapamiętany osobno (można go dokończyć po zamknięciu aplikacji). */
 "use strict";
-const APP_VERSION = "2.3-mobile-20261201-2f97e064";            // podmieniane przez zbuduj_mobile.py
+const APP_VERSION = "2.3.1-beta-mobile-20261201-b68d830f";            // podmieniane przez zbuduj_mobile.py
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
 const PY_FILES = ["fitrpg_core.py", "fitrpg_sync.py", "fitrpg_qrkod.py", "fitrpg_przekaz.py", "fitrpg_web.py"];
 const KEY = "fitrpg_dane", KEY_PEND = "fitrpg_serie", KEY_SYNC = "fitrpg_sync", KEY_RUN = "fitrpg_dungeon";
@@ -254,7 +254,7 @@ async function boot() {
     const after = await handleLinkHash();
     render();
     if (after) after();
-    else if (!r.configured) welcomeSheet();          // pierwsze uruchomienie: od czego zacząć
+    else if (!r.configured) firstRunSheet();         // pierwsze uruchomienie: instalacja (v2.3.1), potem od czego zacząć
     document.addEventListener("click", navArm, true);   // strzałka „wstecz” cofa w aplikacji (po pierwszym dotknięciu)
     setInterval(tick, 30000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
@@ -381,7 +381,7 @@ function bindBackupCard() {
 function renderList() {
   const F = S.filters, q = S.q;
   const sel = ([k, all]) => `<select data-f="${k}" aria-label="${esc(all.split(":")[0])}">${opts(F[k], q[k], all)}</select>`;
-  main().innerHTML = backupCard() + `
+  main().innerHTML = installCard() + backupCard() + `
   <div class="card">
     <input id="q" type="search" placeholder="Szukaj ćwiczenia (też: dips, bench, plank)…" value="${esc(q.text)}">
     <div class="row" style="margin-top:8px">${sel(EX_FILTERS[0])}${sel(EX_FILTERS[1])}</div>
@@ -408,6 +408,7 @@ function renderList() {
   main().querySelectorAll("[data-chip]").forEach(b => (b.onclick = () => { q[b.dataset.chip] = !q[b.dataset.chip]; b.classList.toggle("on"); updateList(); }));
   $("#exlist").onclick = e => { const it = e.target.closest("[data-ex]"); if (it) openExercise(+it.dataset.ex); };
   bindBackupCard();
+  bindInstallCard();
   updateList();
 }
 function updateList() {
@@ -696,11 +697,12 @@ function renderDgPreview() {
   <div class="card"><div class="row"><h2 class="grow"><span class="${pl(p.tier)}" style="color:${p.color}">${esc(p.name)}</span></h2>
     <button class="ghost icbtn" id="dstar" aria-label="Ulubione">${ic(p.fav ? "fav" : "fav0", 26)}</button></div>
     <div class="small">${esc(p.cat)} · poziom <b class="${pl(p.tier)}" style="color:${p.color}">${esc(p.tname)}</b> · sprzęt: ${esc(p.gear)}</div></div>
-  <div class="list">${p.stages.map((s, i) => `<div class="item"><span class="muted" style="flex:none;width:22px">${i + 1}.</span><div class="nm">${esc(s.name)}</div><b style="flex:none">${esc(s.text)}</b></div>`).join("")}</div>
+  <div class="list">${p.stages.map((s, i) => `<div class="item tap" data-sx="${s.ex}"><span class="muted" style="flex:none;width:22px">${i + 1}.</span><div class="nm">${esc(s.name)}<span class="muted small exinfo">${ic("info", 13)} dotknij, aby zobaczyć opis</span></div><b style="flex:none">${esc(s.text)}</b></div>`).join("")}</div>
   <div class="card" style="margin-top:10px">${p.info.map(l => `<div class="small" style="margin:2px 0">${esc(l)}</div>`).join("")}</div>
   <button class="primary wide" id="dgo" ${p.used ? "disabled" : ""}>${p.used ? "PODEJŚCIE WYKORZYSTANE – RESET O PÓŁNOCY" : "WEJDŹ DO DUNGEONU"}</button>`;
   $("#dback").onclick = () => { S.dg = null; render(); };
   $("#dstar").onclick = () => { call("dungeon_fav", p.id); renderDgPreview(); };
+  main().onclick = e => { const it = e.target.closest("[data-sx]"); if (it) exInfoSheet(+it.dataset.sx); };
   $("#dgo").onclick = () => {
     if (p.used) return;
     confirmSheet("Wejść do dungeonu?", `${p.name}\n\nPodejście liczy się od startu (1 dziennie). Czas będzie mierzony. Zaczynamy?`, "Wchodzę!", () => {
@@ -717,9 +719,10 @@ function renderRun(R) {
     <div class="stopwatch" id="sw">${fmtTime(Date.now() / 1000 - run.start)}</div>
     <div class="muted small">Etap ${Math.min(run.done + 1, n)} z ${n} · zdobyte XP w tym dungeonie: ${Math.round(run.total)}</div></div>
     <div class="list">${R.stages.map((s, i) => {
-      if (i < run.done) return `<div class="item"><span style="flex:none;width:22px">${ic("check", 18)}</span><div class="nm"><b>${esc(s.name)}</b><span class="muted small">${esc(s.text)}</span></div><b class="gold" style="flex:none">+${R.xps[i] ?? ""}</b></div>`;
-      if (i > run.done) return `<div class="item fut"><span style="flex:none;width:22px">${i + 1}.</span><div class="nm"><b>${esc(s.name)}</b><span class="small">${esc(s.text)}</span></div></div>`;
-      return `<div class="item cur"><span class="gold" style="flex:none;width:22px">${i + 1}.</span><div class="nm"><b>${esc(s.name)}</b><span class="gold">${esc(s.text)}</span>
+      const nm = `<b class="exname" data-sx="${s.ex}">${esc(s.name)} ${ic("info", 14)}</b>`;        // v2.3.1: opis ćwiczenia
+      if (i < run.done) return `<div class="item"><span style="flex:none;width:22px">${ic("check", 18)}</span><div class="nm">${nm}<span class="muted small">${esc(s.text)}</span></div><b class="gold" style="flex:none">+${R.xps[i] ?? ""}</b></div>`;
+      if (i > run.done) return `<div class="item fut"><span style="flex:none;width:22px">${i + 1}.</span><div class="nm">${nm}<span class="small">${esc(s.text)}</span></div></div>`;
+      return `<div class="item cur"><span class="gold" style="flex:none;width:22px">${i + 1}.</span><div class="nm">${nm}<span class="gold">${esc(s.text)}</span>
         ${s.needs.length ? `<div class="fields">${s.needs.includes("kg") ? `<div><label for="dkg">Ciężar (kg)</label><input id="dkg" inputmode="decimal" value="${esc((R.kg || {})[i] ?? s.kg)}"></div>` : ""}
           ${s.needs.includes("t") ? `<div><label for="dt">Czas (m:ss)${s.req_t ? " *" : " – opcj."}</label><input id="dt" inputmode="text" placeholder="np. 25:30"></div>` : ""}</div>` : ""}
         <button class="primary" id="dstage" style="margin-top:8px">${ic("tick", 16)}Zrobione</button></div></div>`;
@@ -728,6 +731,7 @@ function renderRun(R) {
     <button class="danger wide" id="dgive" style="margin-top:10px">Poddaj się</button>
     <div class="muted small" style="padding:8px 4px">Możesz przełączać zakładki, a nawet zamknąć aplikację - stoper liczy od startu, a dungeon poczeka na dokończenie.</div>`;
   every(500, () => { const sw = $("#sw"); if (sw) sw.textContent = fmtTime(Date.now() / 1000 - run.start); });
+  main().onclick = e => { const it = e.target.closest("[data-sx]"); if (it) exInfoSheet(+it.dataset.sx); };
   if ($("#dkg")) $("#dkg").oninput = e => { R.kg = R.kg || {}; R.kg[run.done] = e.target.value; setRun(R); };
   if ($("#dstage")) $("#dstage").onclick = () => {
     const vals = {};
@@ -744,6 +748,16 @@ function renderRun(R) {
     const t = run.done === 0 ? "Nie ukończono żadnego etapu - podejście przepadnie bez XP. Poddać się?" : "XP za ukończone etapy zostanie zachowane, ale bez mnożnika za całość. Poddać się?";
     confirmSheet("Poddać się?", t, "Poddaję się", () => finishRun(false));
   };
+}
+/* v2.3.1: opis ćwiczenia z etapu dungeonu (lista etapów i trwające przejście) - bez wychodzenia z dungeonu */
+function exInfoSheet(id) {
+  if (!id) return;
+  const x = call("exercise", id);
+  sheet(`<h2>${esc(x.name)}</h2><div class="desc">${esc(x.desc)}</div>
+    <div class="muted small">${esc(x.tags)}</div>
+    ${x.hint ? `<div class="small" style="margin-top:8px"><b>Jak wpisywać:</b> ${esc(x.hint)}</div>` : ""}
+    ${x.recs.length ? `<div class="small cyan" style="margin-top:8px">${ic("star", 14)} Twoje rekordy: ${x.recs.map(r => esc(r.label) + ": " + esc(r.value)).join(" · ")}</div>` : ""}
+    <div class="btns"><button class="primary" id="exok">Zamknij</button></div>`, s => ($("#exok", s).onclick = closeSheet));
 }
 function finishRun(cleared) {
   const R = getRun(); if (!R) return;
@@ -1012,53 +1026,87 @@ function renderHero() {
 
 /* ---------------- MAPA CIAŁA ---------------- */
 const WD3 = ["nie", "pon", "wto", "śro", "czw", "pią", "sob"];
+/* v2.3.1: sylwetka męska albo żeńska (wg płci w Postaci) i 30 mięśni zamiast 11 plam. Lista: partie z rozwijanymi
+   mięśniami; dotknięcie mięśnia (na sylwetce albo liście) pokazuje jego szczegóły, partii - całą partię. */
 function renderBody() {
-  if (!S.shapes) S.shapes = call("body_shapes");
-  const B = S.shapes, st = call("body").groups, t0 = Date.now();
+  const B = call("body_shapes"), st = call("body"), t0 = Date.now();
+  const MS = B.muscles, GI = {}; B.groups.forEach(([g], i) => (GI[g] = i));
+  S.bodyOpen = S.bodyOpen || {};
   const grad = B.stops.map(([a, c]) => `rgb(${c.join(",")}) ${a * 100}%`).join(",");
+  const row = (attr, cls, label) => `<div class="brow tap ${cls}" ${attr}><i class="dot"></i><span class="bn">${esc(label)}</span><div class="pbar fbar"><i></i><span></span></div></div>`;
   main().innerHTML = backBtn() + `<div class="card"><h3>MAPA REGENERACJI MIĘŚNI</h3>
-    <div class="muted small">Kolor pokazuje zmęczenie partii po ostatnich treningach: niebieski = wypoczęta, czerwony = mocno zmęczona. W miarę regeneracji kolor płynnie wraca do niebieskiego. Czas zależy od liczby ciężkich serii (blisko upadku), zaangażowania mięśnia i jego wielkości - to szacunek orientacyjny.</div>
+    <div class="muted small">Kolor pokazuje zmęczenie każdego mięśnia po ostatnich treningach: niebieski = wypoczęty, czerwony = mocno zmęczony. W miarę regeneracji kolor płynnie wraca do niebieskiego. Ćwiczenie męczy najmocniej mięśnie, na które działa najbardziej (np. skos dodatni - górną część klatki, unoszenie nóg - dolną część brzucha). To szacunek orientacyjny.</div>
     <div id="bsvg">${drawBody(B)}</div>
     <div class="fgrad" style="background:linear-gradient(90deg,${grad})"></div>
     <div class="row small"><span style="color:#9fc0ff">wypoczęte</span><span style="text-align:right;color:#ff8a8a">mocno zmęczone</span></div>
     <div class="bhint" id="bhint"></div></div>
-    <div class="card"><h3>PARTIE MIĘŚNI</h3><div class="muted small">zmęczenie · czas do pełnej regeneracji (dotknij, aby zobaczyć szczegóły)</div>
-    <div id="brows">${B.groups.map((g, i) => `<div class="brow tap" data-gi="${i}"><i class="dot"></i><span class="bn">${esc(g)}</span><div class="pbar fbar"><i></i><span></span></div></div>`).join("")}</div>
+    <div class="card"><h3>PARTIE I MIĘŚNIE</h3><div class="muted small">zmęczenie · czas do pełnej regeneracji. Dotknij partii, aby rozwinąć jej mięśnie.</div>
+    <div id="brows">${B.groups.map(([g, lab], gi) => `<div class="bgrp">${row(`data-gi="${gi}"`, "grp", lab)}<span class="bchev ${S.bodyOpen[g] ? "open" : ""}">›</span>
+      <div class="bsub" ${S.bodyOpen[g] ? "" : "hidden"}>${MS.map((m, mi) => (m[2] === g ? row(`data-mi="${mi}"`, "sub", m[3]) : "")).join("")}</div></div>`).join("")}</div>
     <pre class="txt small" id="bdetail" style="margin-top:10px"></pre><div class="muted small" id="bready" style="margin-top:8px;white-space:pre-line"></div></div>`;
   bindBack();
-  const paths = [...main().querySelectorAll(".mus")], rows = [...main().querySelectorAll(".brow")];
-  const state = () => B.groups.map(g => { const s = st[g], rem = Math.max(0, s.rem - (Date.now() - t0) / 3.6e6); return { g, s, rem, frac: rem / s.tmax }; });
+  const paths = [...main().querySelectorAll(".mus")];
+  const grows = [...main().querySelectorAll(".brow.grp")], mrows = [...main().querySelectorAll(".brow.sub")];
+  const now = s => { const rem = Math.max(0, s.rem - (Date.now() - t0) / 3.6e6); return { rem, frac: rem / s.tmax }; };
+  const paint = (r, s) => {
+    const { rem, frac } = now(s), col = fatigueColor(frac, B.stops);
+    r.querySelector(".dot").style.background = col;
+    r.querySelector(".fbar i").style.cssText = `width:${100 * frac}%;background:${col}`;
+    r.querySelector(".fbar span").textContent = rem > 0 ? `${Math.round(frac * 100)}% · ${countdown(rem)}` : "wypoczęte ✓";
+    return rem;
+  };
   const upd = () => {
-    const now = state(), ready = [], soon = [];
-    now.forEach(({ g, rem, frac }, gi) => {
-      const col = fatigueColor(frac, B.stops), hi = S.bodySel === g;
-      paths.filter(p => +p.dataset.g === gi).forEach(p => { p.setAttribute("fill", col); p.setAttribute("stroke", hi ? "#ffffff" : mixColor(col, "#000000", .55)); p.setAttribute("stroke-width", hi ? 2 : 1); });
-      const r = rows[gi];
-      r.querySelector(".dot").style.background = col;
-      r.querySelector(".fbar i").style.cssText = `width:${100 * frac}%;background:${col}`;
-      r.querySelector(".fbar span").textContent = rem > 0 ? `${Math.round(frac * 100)}% · ${countdown(rem)}` : "wypoczęte ✓";
-      r.classList.toggle("on", hi);
-      if (rem <= 0) ready.push(g); else if (rem <= 12) soon.push(g);
+    const sel = S.bodySel, selG = sel ? (sel.t === "g" ? sel.id : MS.find(m => m[0] === sel.id)[2]) : null, ready = [], soon = [];
+    paths.forEach(p => {
+      const m = MS[+p.dataset.m], { frac } = now(st.muscles[m[0]]), col = fatigueColor(frac, B.stops);
+      const hi = sel && (sel.t === "m" ? sel.id === m[0] : m[2] === sel.id);
+      p.setAttribute("fill", col); p.setAttribute("stroke", hi ? "#ffffff" : mixColor(col, "#000000", .55)); p.setAttribute("stroke-width", hi ? 1.8 : .8);
     });
-    const sel = now.find(x => x.g === S.bodySel);
-    $("#bhint").textContent = sel ? (sel.rem > 0 ? `${sel.g}: zmęczenie ${Math.round(sel.frac * 100)}% · pełna regeneracja za ${countdown(sel.rem)}` : `${sel.g}: wypoczęte - gotowe do treningu`) : "Dotknij mięśnia, aby zobaczyć szczegóły";
-    $("#bdetail").textContent = sel ? bodyDetail(sel) : "";
+    grows.forEach(r => {
+      const [g, lab] = B.groups[+r.dataset.gi], rem = paint(r, st.groups[g]);
+      r.classList.toggle("on", g === selG);
+      if (rem <= 0) ready.push(lab); else if (rem <= 12) soon.push(lab);
+    });
+    mrows.forEach(r => { const m = MS[+r.dataset.mi]; paint(r, st.muscles[m[0]]); r.classList.toggle("on", !!sel && sel.t === "m" && sel.id === m[0]); });
+    if (sel) {
+      const isM = sel.t === "m", s = isM ? st.muscles[sel.id] : st.groups[sel.id], name = isM ? MS.find(m => m[0] === sel.id)[1] : B.groups[GI[sel.id]][1];
+      const { rem, frac } = now(s);
+      $("#bhint").textContent = rem > 0 ? `${name}: zmęczenie ${Math.round(frac * 100)}% · pełna regeneracja za ${countdown(rem)}` : `${name}: wypoczęte - gotowe do treningu`;
+      $("#bdetail").textContent = bodyDetail(name, s, rem, frac, isM ? "tego mięśnia" : "tej partii");
+    } else { $("#bhint").textContent = "Dotknij mięśnia, aby zobaczyć szczegóły"; $("#bdetail").textContent = ""; }
     $("#bready").textContent = "Gotowe do treningu: " + (ready.join(", ") || "—") + (soon.length ? `\nPrawie gotowe (do 12 h): ${soon.join(", ")}` : "");
   };
+  const open = (g, on) => {
+    S.bodyOpen[g] = on;
+    const box = grows[GI[g]].parentElement;
+    box.querySelector(".bsub").hidden = !on; box.querySelector(".bchev").classList.toggle("open", on);
+  };
   main().onclick = e => {
-    const m = e.target.closest("[data-g],[data-gi]"); if (!m) return;
-    const g = B.groups[+(m.dataset.g ?? m.dataset.gi)];
-    S.bodySel = S.bodySel === g ? null : g; upd();
+    const p = e.target.closest("[data-m],[data-mi]");
+    if (p) {
+      const m = MS[+(p.dataset.m ?? p.dataset.mi)];
+      S.bodySel = S.bodySel && S.bodySel.t === "m" && S.bodySel.id === m[0] ? null : { t: "m", id: m[0] };
+      if (S.bodySel) open(m[2], true);
+      FX.play("tap"); upd();
+      if (p.dataset.m != null && S.bodySel) $("#bdetail").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      return;
+    }
+    const r = e.target.closest(".brow.grp"); if (!r) return;
+    const g = B.groups[+r.dataset.gi][0];
+    const same = S.bodySel && S.bodySel.t === "g" && S.bodySel.id === g;
+    S.bodySel = same ? null : { t: "g", id: g }; open(g, !same || !S.bodyOpen[g]);
+    upd();
   };
   upd(); every(1000, upd);
+  betaInfo("miesnie", "Nowa mapa mięśni");
 }
-function bodyDetail({ g, s, rem, frac }) {
-  const L = [`${g}  -  zmęczenie ${Math.round(frac * 100)}%`];
+function bodyDetail(name, s, rem, frac, what) {
+  const L = [`${name}  -  zmęczenie ${Math.round(frac * 100)}%`];
   if (rem > 0) { const ra = new Date(Date.now() + rem * 3.6e6); L.push(`Pełna regeneracja za ${countdown(rem)}  (${WD3[ra.getDay()]}. ${pad2(ra.getDate())}.${pad2(ra.getMonth() + 1)}, ${pad2(ra.getHours())}:${pad2(ra.getMinutes())})`); }
-  else L.push("Partia wypoczęta - gotowa do ciężkiego treningu.");
-  if (s.last) L.push(`Ostatni trening tej partii: ${s.last}`);
+  else L.push("Wypoczęte - gotowe do ciężkiego treningu.");
+  if (s.last) L.push(`Ostatni trening ${what}: ${s.last}`);
   if (s.recent.length) { L.push("Obciążenie w oknie regeneracji (ciężkie serie):"); s.recent.forEach(([t, n, x]) => L.push(`  • ${t}  ${n}  -  ${x.toFixed(1)}`)); }
-  L.push(`Maks. czas regeneracji tej partii: ${s.tmax} h (orientacyjnie).`);
+  L.push(`Maks. czas regeneracji ${what}: ${s.tmax} h (orientacyjnie).`);
   return L.join("\n");
 }
 
@@ -1460,7 +1508,9 @@ function renderAbout() {
     <div class="muted small">Wersja aplikacji: ${APP_VERSION}</div>
     <div class="muted small" style="margin-top:6px">Aplikacja działa bez internetu po pierwszym uruchomieniu i aktualizuje się sama: gdy pojawi się nowa wersja, u góry ekranu zobaczysz pasek - dotknij go. Twoje dane zostają.</div>
     <div class="btns"><button id="upd">Sprawdź aktualizację</button></div>
-    ${S.installEvt ? `<div class="btns"><button class="primary" id="inst">Zainstaluj aplikację</button></div>` : ""}</div>
+    ${STANDALONE ? `<div class="small green" style="margin-top:6px">${ic("check", 14)} Działa jako zainstalowana aplikacja.</div>`
+      : S.installed ? `<div class="small green" style="margin-top:6px">${ic("check", 14)} Zainstalowana - otwieraj ją z ikony na ekranie głównym.</div>`
+      : (S.installEvt || IS_IOS) ? `<div class="btns"><button class="primary" id="inst">${IS_IOS ? "Pokaż, jak zainstalować" : "Zainstaluj aplikację"}</button></div>` : ""}</div>
   <div class="card"><h3>INSTALACJA NA TELEFONIE</h3>
     <div class="muted small" style="${IS_IOS ? "color:var(--text)" : ""}"><b>iPhone:</b> otwórz adres aplikacji w Safari → przycisk <b>Udostępnij</b> (kwadrat ze strzałką) → <b>„Do ekranu początkowego”</b> → Dodaj. Kody QR (komputer, drugi telefon) skanuj aparatem w aplikacji - zwykły aparat otworzyłby Safari zamiast aplikacji.</div>
     <div class="muted small" style="margin-top:4px;${IS_IOS ? "" : "color:var(--text)"}"><b>Android:</b> Chrome → menu <b>⋮</b> → <b>„Zainstaluj aplikację”</b> (albo „Dodaj do ekranu głównego”).</div></div>
@@ -1469,7 +1519,7 @@ function renderAbout() {
   bindBack();
   $("#dname").onchange = e => { const mm = syncMeta(); mm.name = e.target.value.trim().slice(0, 40) || "Telefon"; setSyncMeta(mm); toast("Nazwa telefonu zapisana."); };
   $("#upd").onclick = async () => { const r = await navigator.serviceWorker?.getRegistration(); if (r) { await r.update(); toast(r.installing || r.waiting ? "Pobieranie nowej wersji…" : "Masz najnowszą wersję."); } else toast("Aktualizacje działają po zainstalowaniu ze strony (https)."); };
-  if ($("#inst")) $("#inst").onclick = async () => { S.installEvt.prompt(); S.installEvt = null; };
+  if ($("#inst")) $("#inst").onclick = () => installNow();
   storageInfo();
 }
 
@@ -1730,8 +1780,89 @@ async function pxFinish(me, choice, a) {
   infoSheet("Gotowe", `${r.summary}\n\nProfil „${me.name}”: wpisów ${r.entries}, XP ${r.total}.`);
 }
 
-/* ---------------- instalacja i aktualizacje (PWA) ---------------- */
-window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); S.installEvt = e; });
+/* ---------------- instalacja i aktualizacje (PWA) ----------------
+   v2.3.1: instalacja jednym przyciskiem. Android / komputer (Chrome, Edge): przeglądarka zgłasza gotowość do
+   instalacji (beforeinstallprompt) - przycisk „Zainstaluj aplikację” otwiera jej systemowe okno; po instalacji
+   ikona jest na ekranie głównym, a na komputerze aplikacja sama otwiera się w osobnym oknie. Przeglądarka na
+   telefonie nie pozwala stronie zamknąć karty ani samej uruchomić aplikacji - pokazujemy, co zrobić. iPhone (Safari)
+   nie ma przycisku instalacji - instrukcja krok po kroku (dane z Safari nie przechodzą do aplikacji, więc najpierw
+   instalacja). */
+const STANDALONE = (window.matchMedia && matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
+const KEY_INSTALL_LATER = "fitrpg_instalacja_pozniej";
+window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); S.installEvt = e; refreshInstallUI(); });
+window.addEventListener("appinstalled", () => { S.installEvt = null; S.installed = true; refreshInstallUI(); installedSheet(); });
+if (!STANDALONE && navigator.getInstalledRelatedApps)                  // aplikacja już zainstalowana (Chrome, Android)
+  navigator.getInstalledRelatedApps().then(a => { if (a && a.length) { S.installed = true; refreshInstallUI(); } }).catch(() => {});
+const canInstall = () => !STANDALONE && (S.installEvt || IS_IOS || S.installed);
+function installCard() {
+  if (!canInstall()) return "";
+  const later = Date.parse(localStorage.getItem(KEY_INSTALL_LATER) || "") || 0;
+  if (later > Date.now() && !S.installed) return "";
+  if (S.installed) return `<div class="card install" id="instcard"><b>${ic("check", 18)} FitRPG jest zainstalowana</b>
+    <div class="small" style="margin-top:4px">Otwieraj ją z ikony na ekranie głównym - działa w pełnym oknie i bez internetu, z tymi samymi danymi. Tę kartę przeglądarki możesz zamknąć.</div></div>`;
+  return `<div class="card install" id="instcard"><b>${ic("phone", 18)} Zainstaluj FitRPG</b>
+    <div class="small" style="margin:4px 0 8px">Ikona na ekranie głównym, pełny ekran i działanie bez internetu.${IS_IOS ? " Na iPhonie zrób to przed pierwszym treningiem - dane z Safari nie przechodzą do zainstalowanej aplikacji." : ""}</div>
+    <div class="row"><button class="primary" id="inst_go">${IS_IOS ? "Pokaż, jak zainstalować" : "Zainstaluj aplikację"}</button><button class="ghost" id="inst_later" style="flex:none">Nie teraz</button></div></div>`;
+}
+function bindInstallCard() {
+  if ($("#inst_go")) $("#inst_go").onclick = () => installNow();
+  if ($("#inst_later")) $("#inst_later").onclick = () => { localStorage.setItem(KEY_INSTALL_LATER, new Date(Date.now() + 3 * 86400000).toISOString()); $("#instcard").remove(); };
+}
+function refreshInstallUI() {                       // przycisk pojawia się, gdy przeglądarka będzie gotowa
+  if (!W || !S.filters) return;
+  if (S.tab === "train" && !S.ex) {
+    const c = $("#instcard"), h = installCard();
+    if (c) c.outerHTML = h; else if (h) main().insertAdjacentHTML("afterbegin", h);
+    bindInstallCard();
+  }
+  if (S.tab === "more" && S.sub === "about") render();
+}
+async function installNow(after) {
+  if (STANDALONE) return toast("Aplikacja jest już uruchomiona jako zainstalowana.");
+  if (S.installed) return installedSheet();
+  if (IS_IOS) return iosInstallSheet(after);
+  if (!S.installEvt) {
+    return infoSheet("Instalacja", "Przeglądarka nie zgłosiła jeszcze gotowości do instalacji (zdarza się przy pierwszym otwarciu).\n\nZainstaluj ręcznie: menu przeglądarki (⋮ w prawym górnym rogu) → „Zainstaluj aplikację” (albo „Dodaj do ekranu głównego”).");
+  }
+  const ev = S.installEvt;
+  try {
+    ev.prompt();
+    const { outcome } = await ev.userChoice;
+    S.installEvt = null;
+    if (outcome === "accepted") { S.installed = true; refreshInstallUI(); installedSheet(); }
+    else { toast("Instalację możesz dokończyć później: Ustawienia → Aplikacja.", 4000); if (after) after(); }
+  } catch (e) { console.warn(e); toast("Nie udało się otworzyć instalacji - spróbuj z menu przeglądarki (⋮).", 4000); }
+}
+function installedSheet() {
+  if (STANDALONE) return;
+  sheet(`<h2>${ic("check", 22)}Zainstalowano FitRPG</h2>
+    <div class="small">Ikona FitRPG jest na ekranie głównym telefonu (czasem pojawia się po kilku sekundach). Otwieraj aplikację z ikony - działa w pełnym oknie i bez internetu. Twoje dane są te same.</div>
+    <div class="muted small" style="margin-top:8px">Przeglądarka nie pozwala stronie samej przełączyć się do aplikacji. Zamknij tę kartę i dotknij ikony FitRPG.</div>
+    <div class="btns"><button class="primary" id="ic_close">Zamknij kartę przeglądarki</button></div>
+    <div class="btns"><button id="ic_stay">Zostań w przeglądarce</button></div>`, s => {
+    $("#ic_close", s).onclick = () => { window.close(); setTimeout(() => toast("Przeglądarka nie pozwala zamknąć karty ze strony - zamknij ją ręcznie i otwórz FitRPG z ikony.", 5000), 400); };
+    $("#ic_stay", s).onclick = closeSheet;
+  });
+}
+function iosInstallSheet(after) {
+  sheet(`<h2>Zainstaluj na iPhonie</h2>
+    <div class="list menu" style="margin-top:8px">
+      <div class="item"><span class="mic"><b>1</b></span><div class="nm"><b>Dotknij „Udostępnij”</b><span class="muted small">kwadrat ze strzałką w górę - na dole ekranu Safari</span></div></div>
+      <div class="item"><span class="mic"><b>2</b></span><div class="nm"><b>Wybierz „Do ekranu początkowego”</b><span class="muted small">przewiń listę w dół, jeśli jej nie widać</span></div></div>
+      <div class="item"><span class="mic"><b>3</b></span><div class="nm"><b>Dotknij „Dodaj”</b><span class="muted small">potem otwieraj FitRPG z ikony na ekranie</span></div></div></div>
+    <div class="muted small" style="margin-top:8px">Safari nie pozwala zainstalować aplikacji jednym przyciskiem. Zainstaluj ją przed pierwszym treningiem - dane wpisane w Safari nie przechodzą do zainstalowanej aplikacji (gdyby już były: przenieś je przez Więcej → Przekaż na inny telefon → Wyślij plik).</div>
+    <div class="btns"><button class="primary" id="ios_ok">Rozumiem</button></div>`, s => ($("#ios_ok", s).onclick = () => { closeSheet(); if (after) after(); }));
+}
+/* pierwsze uruchomienie w przeglądarce: najpierw propozycja instalacji, potem zwykłe powitanie */
+function firstRunSheet() {
+  if (!canInstall() || S.installed) return welcomeSheet();
+  sheet(`<h2>Witaj w FitRPG!</h2><div class="small">Zacznij od instalacji - aplikacja trafi na ekran główny, otworzy się w pełnym oknie i będzie działać bez internetu.</div>
+    <div class="btns"><button class="primary wide" id="fr_inst">${ic("phone", 20)}${IS_IOS ? "Pokaż, jak zainstalować" : "Zainstaluj aplikację"}</button></div>
+    <div class="btns"><button class="ghost" id="fr_skip">Na razie używaj w przeglądarce</button></div>`, s => {
+    $("#fr_inst", s).onclick = () => { closeSheet(); installNow(welcomeSheet); };
+    $("#fr_skip", s).onclick = () => { closeSheet(); welcomeSheet(); };
+  });
+}
 function registerSW() {
   if (!("serviceWorker" in navigator)) return;
   let reloading = false, requested = false;

@@ -560,28 +560,33 @@ def calendar_day(day_iso):
 #  MAPA CIAŁA (zmęczenie i regeneracja mięśni - ten sam model co na komputerze)
 # --------------------------------------------------------------------------------------
 def body_shapes():
-    """Sylwetka (przód / tył) - te same kształty co na komputerze; JavaScript rysuje je w SVG."""
-    base = [[k, list(p)] for k, p in C.BODY_BASE]
-    side = lambda L: [[g, [list(x) for x in pts], mir] for g, pts, mir in L]        # noqa: E731
-    return _j(dict(base=base, front=side(C.BODY_FRONT), back=side(C.BODY_BACK), groups=C.BODY_GROUPS,
+    """Sylwetka (przód / tył) wg płci profilu - ten sam model co na komputerze (v2.3.1: 30 mięśni, wersja męska i
+    żeńska); JavaScript rysuje ją w SVG. Mięśnie: [id, nazwa, partia]; partie: [nazwa, etykieta]."""
+    sex = "K" if _d()["profile"].get("sex") == "K" else "M"
+    M = C.body_model(sex)
+    side = lambda L: [[k, r, list(p) if k == "oval" else [list(x) for x in p], n] for k, r, p, n in L]   # noqa: E731
+    return _j(dict(sex=sex, front=side(M["front"]), back=side(M["back"]),
+                   muscles=[[m[0], m[1], m[2], C.MUSCLE_SHORT.get(m[0], m[1])] for m in C.MUSCLES],
+                   groups=[[g, C.GROUP_LABEL.get(g, g)] for g in C.BODY_GROUPS],
                    stops=[[a, list(c)] for a, c in C.FATIGUE_STOPS]))
 
 
+def _regen_json(s, now):
+    rem, _ = C.recovery_at(s, now)
+    L = s["last"]
+    return dict(rem=rem, tmax=s["tmax"], last=f"{L.day:02d}.{L.month:02d} {L.hour:02d}:{L.minute:02d}" if L else "",
+                recent=[[f"{t.day:02d}.{t.month:02d} {t.hour:02d}:{t.minute:02d}", n[:44], round(x, 1)]
+                        for t, n, x in reversed([r for r in s["recent"]
+                                                 if (now - r[0]).total_seconds() / 3600.0 <= s["tmax"]][-6:])])
+
+
 def body():
-    """Stan partii teraz: pozostałe godziny regeneracji (JavaScript odlicza dalej co sekundę), maks. czas, ostatni
-    trening i obciążenie w oknie regeneracji (ciężkie serie)."""
+    """Stan partii i mięśni teraz: pozostałe godziny regeneracji (JavaScript odlicza dalej co sekundę), maks. czas,
+    ostatni trening i obciążenie w oknie regeneracji (ciężkie serie)."""
     now = datetime.now()
-    st = C.muscle_recovery(_d(), _en(), now)
-    out = {}
-    for g in C.BODY_GROUPS:
-        s = st[g]
-        rem, _ = C.recovery_at(s, now)
-        L = s["last"]
-        out[g] = dict(rem=rem, tmax=s["tmax"], last=f"{L.day:02d}.{L.month:02d} {L.hour:02d}:{L.minute:02d}" if L else "",
-                      recent=[[f"{t.day:02d}.{t.month:02d} {t.hour:02d}:{t.minute:02d}", n[:44], round(x, 1)]
-                              for t, n, x in reversed([r for r in s["recent"]
-                                                       if (now - r[0]).total_seconds() / 3600.0 <= s["tmax"]][-6:])])
-    return _j(dict(groups=out))
+    groups, muscles = C.body_recovery(_d(), _en(), now)
+    return _j(dict(groups={g: _regen_json(s, now) for g, s in groups.items()},
+                   muscles={m: _regen_json(s, now) for m, s in muscles.items()}))
 
 
 def undo_preview(i):

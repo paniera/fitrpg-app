@@ -65,8 +65,8 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-APP_VERSION = "2.3"
-APP_VERSION_NAME = "2.3"        # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
+APP_VERSION = "2.3.1"
+APP_VERSION_NAME = "2.3.1 Beta"       # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
 MAX_PROFILES = 3                   # v2.2: limit profili (telefon i komputer) - przygotowanie pod wersję Pro
 NOTES_MAX = 20000                  # v2.2: maks. długość notatnika profilu (znaki)
 GREEN = "#4fd88a"            # kolor komunikatu o wykonanym zadaniu (paleta interfejsu: fitrpg.py)
@@ -3847,9 +3847,26 @@ def entry_stimulus(engine, h):
     return {g: hard * w / top for g, w in ex.gw.items() if g in REGEN.TMAX and hard * w / top >= REGEN.MIN_STIM}, hard
 
 
-def muscle_recovery(data, engine, now=None):
-    """Stan regeneracji partii mięśni w chwili now: {grupa: dict(rem_h = pozostałe godziny, frac = zmęczenie 0-1
-    (pozostały czas / Tmax), ready_at, last = ostatni trening partii, recent = [(czas, ćwiczenie, ciężkie serie)])}."""
+def _regen_track(g, evs, now):
+    """Stan regeneracji jednego mięśnia albo partii (czasy partii g) z bodźców evs = [(czas, nazwa, ciężkie serie)]
+    posortowanych w czasie: kolejne treningi przed pełną regeneracją się kumulują, czas maleje 1 h na godzinę."""
+    R, t_last, last, recent = 0.0, None, None, []
+    for t, name, s in evs:
+        if t_last is not None:
+            R = max(0.0, R - (t - t_last).total_seconds() / 3600.0)
+        R = regen_time(g, regen_stock(g, R) + s)
+        t_last, last = t, t
+        recent.append((t, name, s))
+    rem = max(0.0, R - (now - t_last).total_seconds() / 3600.0) if t_last else 0.0
+    return dict(rem_h=rem, frac=rem / REGEN.TMAX[g], ready_at=now + timedelta(hours=rem), last=last,
+                R=R, t_ref=t_last, tmax=REGEN.TMAX[g],
+                recent=[r for r in recent if (now - r[0]).total_seconds() / 3600.0 <= REGEN.TMAX[g]])
+
+
+def body_recovery(data, engine, now=None):
+    """v2.3.1: stan regeneracji partii (jak dotąd) i - drobniej - pojedynczych mięśni (MUSCLES): bodziec partii
+    rozkłada się na jej mięśnie wg ćwiczenia (muscle_split), czas regeneracji mięśnia = czas jego partii.
+    Zwraca (partie, mięśnie): {nazwa: dict jak w muscle_recovery}."""
     now = now or datetime.now()
     since = (now.date() - timedelta(days=REGEN.LOOKBACK_DAYS)).isoformat()
     evs = []
@@ -3859,24 +3876,170 @@ def muscle_recovery(data, engine, now=None):
             if t <= now:
                 stim, _ = entry_stimulus(engine, h)
                 if stim:
-                    evs.append((t, entry_name(h), stim))
+                    evs.append((t, entry_name(h), stim, EX_BY_ID.get(h["ex"])))
     evs.sort(key=lambda e: e[0])
-    out = {}
-    for g in BODY_GROUPS:
-        R, t_last, last, recent = 0.0, None, None, []
-        for t, name, stim in evs:
-            s = stim.get(g)
-            if not s:
+    groups = {g: _regen_track(g, [(t, n, st[g]) for t, n, st, _ in evs if st.get(g)], now) for g in BODY_GROUPS}
+    per = {m[0]: [] for m in MUSCLES}
+    for t, n, st, ex in evs:
+        split = muscle_split(ex)
+        for g, s in st.items():
+            for mid, w in split.get(g, {}).items():
+                if s * w >= REGEN.MIN_STIM:
+                    per[mid].append((t, n, s * w))
+    muscles = {mid: _regen_track(MUSCLE_BY_ID[mid][2], ev, now) for mid, ev in per.items()}
+    return groups, muscles
+
+
+def muscle_recovery(data, engine, now=None):
+    """Stan regeneracji partii mięśni w chwili now: {grupa: dict(rem_h = pozostałe godziny, frac = zmęczenie 0-1
+    (pozostały czas / Tmax), ready_at, last = ostatni trening partii, recent = [(czas, ćwiczenie, ciężkie serie)])}."""
+    return body_recovery(data, engine, now)[0]
+
+
+# --------------------------------------------------------------------------------------
+#  MIĘŚNIE (v2.3.1): drobniejszy podział 11 partii na 30 mięśni - do mapy regeneracji
+# --------------------------------------------------------------------------------------
+# (id, nazwa, partia, udział bazowy w bodźcu partii - gdy reguły ćwiczenia nie mówią inaczej; najmocniejszy = 1)
+MUSCLES = [
+    ("klatka_g", "Klatka – część górna (obojczykowa)", "Klatka", .7),
+    ("klatka_d", "Klatka – część środkowa i dolna", "Klatka", 1.0),
+    ("bark_p", "Barki – przedni akton", "Barki", 1.0),
+    ("bark_b", "Barki – boczny akton", "Barki", .6),
+    ("bark_t", "Barki – tylny akton", "Barki", .35),
+    ("kaptury", "Kaptury (czworoboczny – górna część)", "Plecy", .4),
+    ("plecy_sr", "Środek pleców (równoległoboczne, czworoboczny)", "Plecy", .8),
+    ("najszerszy", "Najszerszy grzbietu i obły większy", "Plecy", 1.0),
+    ("prostowniki", "Prostowniki grzbietu (odcinek lędźwiowy)", "Plecy", .35),
+    ("biceps", "Dwugłowy ramienia", "Biceps", 1.0),
+    ("ramienny", "Ramienny", "Biceps", .6),
+    ("tri_dl", "Triceps – głowa długa", "Triceps", .8),
+    ("tri_bo", "Triceps – głowy boczna i przyśrodkowa", "Triceps", 1.0),
+    ("zginacze", "Zginacze przedramienia", "Przedramiona", 1.0),
+    ("prost_pr", "Prostowniki przedramienia", "Przedramiona", .6),
+    ("ram_prom", "Ramienno-promieniowy", "Przedramiona", .6),
+    ("brzuch_g", "Prosty brzucha – górna część", "Brzuch / Core", 1.0),
+    ("brzuch_d", "Prosty brzucha – dolna część", "Brzuch / Core", .8),
+    ("skosne", "Skośne brzucha", "Brzuch / Core", .6),
+    ("prosty_uda", "Prosty uda", "Czworogłowe", .9),
+    ("obsz_bo", "Obszerny boczny", "Czworogłowe", 1.0),
+    ("obsz_przy", "Obszerny przyśrodkowy", "Czworogłowe", .9),
+    ("dwugl_uda", "Dwugłowy uda (strona zewnętrzna)", "Dwugłowe", 1.0),
+    ("polscieg", "Półścięgnisty i półbłoniasty (strona wewnętrzna)", "Dwugłowe", 1.0),
+    ("posl_w", "Pośladkowy wielki", "Pośladki", 1.0),
+    ("posl_s", "Pośladkowy średni", "Pośladki", .5),
+    ("przywod", "Przywodziciele (wewnętrzna strona uda)", "Pośladki", .35),
+    ("brzuchaty", "Brzuchaty łydki", "Łydki", 1.0),
+    ("plaszcz", "Płaszczkowaty", "Łydki", .7),
+    ("piszcz", "Piszczelowy przedni", "Łydki", .15),
+]
+MUSCLE_BY_ID = {m[0]: m for m in MUSCLES}
+MUSCLE_INDEX = {m[0]: i for i, m in enumerate(MUSCLES)}
+MUSCLE_SHORT = {"klatka_g": "część górna", "klatka_d": "część środkowa i dolna", "bark_p": "przedni akton",
+                "bark_b": "boczny akton", "bark_t": "tylny akton", "kaptury": "kaptury (górny czworoboczny)",
+                "plecy_sr": "środek pleców", "najszerszy": "najszerszy grzbietu", "prostowniki": "prostowniki grzbietu",
+                "biceps": "dwugłowy ramienia", "ramienny": "ramienny", "tri_dl": "głowa długa",
+                "tri_bo": "głowa boczna i przyśrodkowa", "zginacze": "zginacze", "prost_pr": "prostowniki",
+                "ram_prom": "ramienno-promieniowy", "brzuch_g": "prosty – część górna",
+                "brzuch_d": "prosty – część dolna", "skosne": "skośne", "prosty_uda": "prosty uda",
+                "obsz_bo": "obszerny boczny", "obsz_przy": "obszerny przyśrodkowy", "dwugl_uda": "dwugłowy uda",
+                "polscieg": "półścięgnisty i półbłoniasty", "posl_w": "pośladkowy wielki", "posl_s": "pośladkowy średni",
+                "przywod": "przywodziciele", "brzuchaty": "brzuchaty łydki", "plaszcz": "płaszczkowaty",
+                "piszcz": "piszczelowy przedni"}
+GROUP_LABEL = {"Czworogłowe": "Uda – przód", "Dwugłowe": "Uda – tył",
+               "Pośladki": "Pośladki i biodra", "Brzuch / Core": "Brzuch i core"}
+# reguły: {partia: [(słowa w nazwie ćwiczenia, {mięsień: udział})]} - pierwsza pasująca reguła partii wygrywa
+MUSCLE_SPLIT_RULES = {
+    "Klatka": [(("skos dodatni", "z nogami w gorze", "linki z dolu", "gilotyn", "landmine", "hammer – skos", "svend"),
+                {"klatka_g": 1.0, "klatka_d": .55}),
+               (("skos ujemny", "dipy", "linki z gory", "z rekami w gorze"), {"klatka_g": .3, "klatka_d": 1.0})],
+    "Barki": [(("wznosy", "bokiem"), None),
+              (("odwrotne", "face pull", "w tyl", "wioslowanie", "sciaganie", "podciaganie", "zwis", "liny"),
+               {"bark_t": 1.0, "bark_b": .35, "bark_p": .1}),
+              (("do brody",), {"bark_b": 1.0, "bark_p": .5, "bark_t": .3}),
+              (("nad glowe", "zolniersk", "zza karku", "pike", "staniu na rekach", "push press", "kettlebella",
+                "wejscia po scianie", "thrusters", "wall balls", "stojac", "siedzac"), {"bark_p": 1.0, "bark_b": .65, "bark_t": .25}),
+              (("wyciskanie", "pompki", "dipy", "rozpietki", "svend", "burpees"), {"bark_p": 1.0, "bark_b": .3, "bark_t": .1})],
+    "Plecy": [(("szrugsy", "do brody"), {"kaptury": 1.0, "plecy_sr": .4, "najszerszy": .1, "prostowniki": .1}),
+              (("martwy", "good morning", "sklony ze sztanga", "wyprosty", "superman", "swing", "zarzut", "rwanie",
+                "podrzut", "przewracanie", "farmera", "walizka", "sanek", "ptaszek"),
+               {"prostowniki": 1.0, "kaptury": .55, "plecy_sr": .45, "najszerszy": .35}),
+              (("podciaganie", "sciaganie", "zwis", "pullover", "muscle-up", "prostych rekach", "kolko ab", "ergometr",
+                "skierg", "plywanie"), {"najszerszy": 1.0, "plecy_sr": .55, "kaptury": .25, "prostowniki": .1}),
+              (("wioslowanie", "face pull", "odwrotne", "krzyzowanie", "seal row", "t-bar"),
+               {"plecy_sr": 1.0, "najszerszy": .85, "kaptury": .45, "prostowniki": .3})],
+    "Biceps": [(("mlotkowe", "nachwytem", "zottman"), {"biceps": .55, "ramienny": 1.0}),
+               (("podciaganie", "wioslowanie", "sciaganie", "muscle-up", "liny", "ergometr", "skierg", "plywanie"),
+                {"biceps": .9, "ramienny": 1.0})],
+    "Triceps": [(("francuskie", "za glowe", "za glowa", "nad glowa", "nad glowe"), {"tri_dl": 1.0, "tri_bo": .55}),
+                (("prostowanie", "kickbacks", "tygrysie"), {"tri_dl": .6, "tri_bo": 1.0}),
+                (("wyciskanie", "pompki", "dipy", "press"), {"tri_dl": .55, "tri_bo": 1.0})],
+    "Przedramiona": [(("nachwytem", "wrist roller", "nawijanie"), {"prost_pr": 1.0, "ram_prom": .8, "zginacze": .4}),
+                     (("mlotkowe", "zottman"), {"ram_prom": 1.0, "prost_pr": .5, "zginacze": .45}),
+                     (("nadgarstk", "sciskacz", "zwis", "farmera", "walizka", "szczypcach", "recznik", "grubym"),
+                      {"zginacze": 1.0, "prost_pr": .35, "ram_prom": .3})],
+    "Brzuch / Core": [(("skret", "boczn", "bokiem", "rowerek", "drwal", "pallof", "wycieraczki", "landmine 180",
+                        "walizka", "naprzemienne", "tureckie"), {"skosne": 1.0, "brzuch_g": .45, "brzuch_d": .45}),
+                      (("unoszenie nog", "unoszenie kolan", "nogi do drazka", "nozyce", "scyzoryki", "smocza flaga",
+                        "l-sit", "martwy robak", "wspinaczka"), {"brzuch_d": 1.0, "brzuch_g": .55, "skosne": .4}),
+                      (("brzuszki", "allachy", "siady", "hollow", "kolyska", "kolko ab"),
+                       {"brzuch_g": 1.0, "brzuch_d": .55, "skosne": .4}),
+                      (("deska", "proznia", "ptaszek"), {"brzuch_g": .8, "brzuch_d": .8, "skosne": .7})],
+    "Czworogłowe": [(("prostowanie nog", "prostowanie nogi", "sissy"), {"prosty_uda": 1.0, "obsz_bo": .9, "obsz_przy": .8}),
+                    (("wykroki", "bulgarski", "zakroki", "pistolet", "kozacki", "krewetkowy", "wejscia", "wskoki",
+                      "jednonoz"), {"obsz_przy": 1.0, "obsz_bo": .85, "prosty_uda": .6}),
+                    (("rower", "bieg", "sprinty", "podbiegi", "stepper", "skakanka", "pajacyki", "orbitrek", "sanek",
+                      "wspinaczka"), {"prosty_uda": 1.0, "obsz_bo": .8, "obsz_przy": .7}),
+                    (("przysiad", "suwnica", "hack", "pendulum", "krzeselko", "thrusters", "wall balls"),
+                     {"obsz_bo": 1.0, "obsz_przy": .9, "prosty_uda": .55})],
+    "Dwugłowe": [(("rumunski", "prostych nogach", "good morning", "swing"), {"dwugl_uda": .85, "polscieg": 1.0})],
+    "Pośladki": [(("przywodzenie",), {"przywod": 1.0, "posl_w": .1, "posl_s": .1}),
+                 (("odwodzenie nog na maszynie",), {"posl_s": 1.0, "posl_w": .4, "przywod": .05}),
+                 (("odwodzenie nogi w tyl",), {"posl_w": 1.0, "posl_s": .4, "przywod": .05}),
+                 (("sumo", "kozacki"), {"posl_w": 1.0, "przywod": .85, "posl_s": .4}),
+                 (("wykroki", "bulgarski", "pistolet", "jednonoz", "zakroki", "wejscia", "krewetkowy", "deska bokiem"),
+                  {"posl_w": 1.0, "posl_s": .75, "przywod": .4}),
+                 (("hip thrust", "mostek"), {"posl_w": 1.0, "posl_s": .5, "przywod": .2})],
+    "Łydki": [(("siedzac",), {"plaszcz": 1.0, "brzuchaty": .45, "piszcz": .1}),
+              (("unoszenie palcow",), {"piszcz": 1.0, "brzuchaty": .1, "plaszcz": .1}),
+              (("skakanka", "bieg", "sprinty", "wskoki", "wyskok", "podbiegi", "pajacyki"),
+               {"brzuchaty": 1.0, "plaszcz": .7, "piszcz": .45}),
+              (("rower", "stepper", "marsz", "nordic", "wedrowka", "orbitrek", "rolki", "sanek"),
+               {"plaszcz": 1.0, "brzuchaty": .7, "piszcz": .4}),
+              (("wspiecia", "osle"), {"brzuchaty": 1.0, "plaszcz": .6, "piszcz": .1})],
+}
+_SPLIT = {}
+
+
+def _mnorm(s):
+    return unicodedata.normalize("NFD", str(s).lower().replace("ł", "l")).encode("ascii", "ignore").decode()
+
+
+def muscle_split(ex):
+    """Jak bodziec każdej partii ćwiczenia rozkłada się na jej mięśnie: {partia: {mięsień: udział 0-1}} (najmocniej
+    pracujący mięsień partii = 1). Reguły wg nazwy ćwiczenia (MUSCLE_SPLIT_RULES), w innym razie udziały bazowe."""
+    if ex is None:
+        return {}
+    if ex.id in _SPLIT:
+        return _SPLIT[ex.id]
+    name, out = _mnorm(ex.name), {}
+    for g in ex.gw:
+        base = {m[0]: m[3] for m in MUSCLES if m[2] == g}
+        if not base:
+            continue
+        w = dict(base)
+        for words, ws in MUSCLE_SPLIT_RULES.get(g, []):
+            if g == "Barki" and words == ("wznosy", "bokiem"):          # wznosy: bokiem - boczny, w przód - przedni
+                if "wznosy" in name:
+                    w = {"bark_b": 1.0, "bark_p": .25, "bark_t": .3} if ("bokiem" in name) else \
+                        {"bark_p": 1.0, "bark_b": .3, "bark_t": .1}
+                    break
                 continue
-            if t_last is not None:
-                R = max(0.0, R - (t - t_last).total_seconds() / 3600.0)
-            R = regen_time(g, regen_stock(g, R) + s)
-            t_last, last = t, t
-            recent.append((t, name, s))
-        rem = max(0.0, R - (now - t_last).total_seconds() / 3600.0) if t_last else 0.0
-        out[g] = dict(rem_h=rem, frac=rem / REGEN.TMAX[g], ready_at=now + timedelta(hours=rem), last=last,
-                      R=R, t_ref=t_last, tmax=REGEN.TMAX[g],
-                      recent=[r for r in recent if (now - r[0]).total_seconds() / 3600.0 <= REGEN.TMAX[g]])
+            if any(_mnorm(k) in name for k in words):
+                w = dict(ws)
+                break
+        top = max(w.values()) or 1.0
+        out[g] = {m: v / top for m, v in w.items() if m in base}
+    _SPLIT[ex.id] = out
     return out
 
 
@@ -3925,40 +4088,207 @@ def body_full(right):
     return right + [(200 - x, y) for x, y in reversed(right)][1:-1]
 
 
-BODY_BASE = [("poly", body_full([(100, 56), (122, 58), (140, 64), (150, 76), (150, 100), (140, 108), (134, 150),
-                                 (130, 196), (134, 234), (100, 244)])),
-             ("poly", [(91, 36), (109, 36), (111, 60), (89, 60)]), ("oval", (83, 4, 117, 44))]
-for _pts in ([(138, 66), (152, 74), (160, 102), (161, 140), (153, 158), (140, 154), (135, 122), (136, 92)],
-             [(141, 150), (158, 146), (167, 172), (169, 200), (161, 224), (148, 224), (144, 198), (139, 172)],
-             [(100, 232), (136, 226), (143, 262), (141, 304), (133, 338), (108, 344), (101, 302)],
-             [(106, 336), (133, 332), (139, 368), (135, 410), (127, 442), (110, 442), (106, 404)],
-             [(108, 438), (129, 438), (140, 452), (107, 456)]):
-    BODY_BASE += [("poly", _pts), ("poly", body_mirror(_pts))]
-BODY_BASE += [("oval", (146, 220, 168, 250)), ("oval", (32, 220, 54, 250))]
-FOREARM = [(144, 157), (158, 152), (165, 174), (166, 198), (159, 217), (151, 217), (146, 195), (142, 175)]
-BODY_FRONT = [("Barki", [(124, 60), (142, 64), (153, 78), (155, 98), (145, 104), (135, 88), (126, 74)], True),
-              ("Klatka", [(102, 70), (124, 64), (134, 80), (136, 96), (126, 108), (110, 112), (102, 108)], True),
-              ("Biceps", [(140, 104), (152, 102), (158, 122), (157, 144), (149, 153), (141, 145), (138, 124)], True),
-              ("Przedramiona", FOREARM, True),
-              ("Brzuch / Core", [(89, 115), (111, 115), (114, 150), (112, 190), (100, 206), (88, 190), (86, 150)],
-               False),
-              ("Brzuch / Core", [(114, 117), (129, 112), (132, 140), (128, 176), (118, 193), (115, 150)], True),
-              ("Czworogłowe", [(103, 242), (122, 234), (137, 240), (140, 270), (136, 304), (128, 330), (112, 334),
-                               (104, 302), (102, 270)], True),
-              ("Łydki", [(110, 352), (129, 348), (135, 374), (133, 404), (125, 428), (115, 428), (110, 398)], True)]
-BODY_BACK = [("Plecy", [(86, 48), (114, 48), (132, 62), (119, 74), (106, 92), (100, 98), (94, 92), (81, 74),
-                        (68, 62)], False),
-             ("Plecy", [(104, 100), (121, 78), (136, 94), (138, 114), (131, 142), (121, 172), (107, 180),
-                        (102, 142)], True),
-             ("Plecy", [(92, 146), (108, 146), (110, 196), (100, 206), (90, 196)], False),
-             ("Barki", [(126, 62), (143, 66), (153, 80), (154, 98), (144, 102), (133, 85)], True),
-             ("Triceps", [(140, 102), (152, 100), (158, 122), (157, 146), (149, 155), (141, 145), (137, 122)], True),
-             ("Przedramiona", FOREARM, True),
-             ("Pośladki", [(101, 210), (120, 204), (135, 214), (139, 238), (129, 256), (111, 259), (101, 249)],
-              True),
-             ("Dwugłowe", [(102, 264), (122, 260), (137, 266), (139, 296), (131, 328), (115, 334), (105, 304)],
-              True),
-             ("Łydki", [(106, 342), (129, 338), (137, 364), (135, 396), (125, 414), (113, 414), (106, 384)], True)]
+# v2.3.1: nowy, dokładniejszy model sylwetki - proporcje 8 głów (głowa ok. 56 j.), osobno przód i tył, 30 mięśni
+# (MUSCLES) zamiast 11 plam; wersja żeńska = ta sama anatomia z innymi proporcjami (węższe barki i talia, szersze
+# biodra, piersi, włosy). Element: (rodzaj, mięsień albo None, punkty prawej strony / owal, odbicie, nazwa).
+# Rodzaje: "hair" (za sylwetką), "base" (skóra), "deco" (mięśnie bez osobnej regeneracji), "mus" (mięsień z MUSCLES),
+# "top" (włosy na głowie), "oval" (owal x1, y1, x2, y2). Kształty są wygładzane (jak Tk smooth=True).
+def _B(kind, ref, pts, mir=True, name=None):
+    return (kind, ref, tuple(pts) if kind == "oval" else tuple(tuple(p) for p in pts), mir, name or ref or kind)
+
+
+_SIL = [  # skóra - ta sama na przodzie i tyle
+    _B("oval", None, (79, 2, 121, 58), False, "glowa"),
+    _B("base", None, [(90, 48), (110, 48), (113, 74), (87, 74)], False, "szyja"),
+    _B("base", None, body_full([(100, 66), (111, 66), (121, 70), (133, 74), (143, 78), (149, 85), (149, 99),
+                                (145, 113), (142, 129), (141, 147), (137, 164), (133, 180), (134, 196), (138, 210),
+                                (140, 224), (132, 234), (115, 240), (100, 242)]), False, "tulow"),
+    _B("base", None, [(143, 80), (154, 79), (162, 86), (166, 100), (167, 116), (166, 136), (165, 152), (162, 166),
+                      (157, 176), (150, 176), (146, 164), (144, 146), (144, 124), (142, 100)], True, "ramie"),
+    _B("base", None, [(148, 168), (162, 164), (169, 172), (173, 188), (173, 206), (172, 222), (170, 232), (162, 236),
+                      (158, 234), (155, 222), (151, 204), (148, 186)], True, "przedramie"),
+    _B("base", None, [(157, 231), (171, 229), (176, 241), (176, 259), (170, 272), (162, 271), (157, 258), (155, 244)],
+       True, "dlon"),
+    _B("base", None, [(100, 240), (116, 238), (132, 230), (140, 226), (145, 244), (146, 266), (144, 292), (139, 316),
+                      (133, 336), (118, 342), (106, 336), (103, 310), (101, 280), (100, 256)], True, "udo"),
+    _B("base", None, [(105, 328), (132, 328), (135, 344), (130, 358), (110, 358), (105, 344)], True, "kolano"),
+    _B("base", None, [(106, 350), (131, 347), (137, 362), (138, 384), (134, 408), (129, 428), (125, 438), (113, 438),
+                      (110, 422), (107, 402), (105, 378)], True, "podudzie"),
+    _B("base", None, [(111, 432), (126, 432), (131, 444), (137, 452), (135, 459), (108, 459), (109, 444)], True,
+       "stopa"),
+]
+# podwojony punkt = ostry koniec (ścięgno); mięśnie przylegają do siebie z wąską szczeliną
+BODY_MODEL = {
+    "front": [
+        _B("top", None, [(79, 26), (79, 12), (88, 3), (100, 0), (112, 3), (121, 12), (121, 26), (117, 15), (106, 10),
+                         (94, 10), (83, 15)], False, "wlosy"),
+        _B("mus", "kaptury", [(111, 63), (111, 63), (119, 67), (130, 72), (141, 76), (141, 76), (131, 78), (120, 76),
+                              (113, 72)]),
+        _B("mus", "bark_p", [(129, 79), (140, 76), (147, 80), (150, 90), (150, 104), (148, 116), (146, 126), (146, 126),
+                             (141, 116), (136, 104), (131, 92), (127, 84)]),
+        _B("mus", "bark_b", [(146, 77), (154, 79), (161, 87), (165, 99), (165, 113), (161, 124), (155, 131), (155, 131),
+                             (152, 118), (152, 102), (150, 88)]),
+        _B("mus", "klatka_g", [(102, 81), (112, 79), (124, 79), (133, 82), (140, 89), (145, 98), (145, 98), (134, 98),
+                               (122, 99), (110, 99), (102, 98)]),
+        _B("mus", "klatka_d", [(102, 101), (114, 102), (126, 102), (137, 101), (145, 102), (145, 102), (142, 112),
+                               (136, 122), (126, 130), (114, 133), (105, 131), (102, 124), (102, 112)]),
+        _B("deco", None, [(130, 122), (138, 118), (141, 122), (141, 126), (134, 129)], True, "zebate1"),
+        _B("deco", None, [(131, 133), (139, 129), (142, 134), (141, 138), (134, 140)], True, "zebate2"),
+        _B("deco", None, [(131, 144), (139, 141), (141, 146), (140, 150), (133, 151)], True, "zebate3"),
+        _B("mus", "brzuch_g", [(103, 135), (111, 134), (119, 135), (121, 141), (120, 149), (111, 150), (103, 150)],
+           True, "abs1"),
+        _B("mus", "brzuch_g", [(103, 153), (111, 153), (120, 153), (121, 160), (120, 167), (111, 168), (103, 168)],
+           True, "abs2"),
+        _B("mus", "brzuch_d", [(103, 171), (111, 171), (120, 171), (120, 178), (119, 186), (111, 187), (103, 187)],
+           True, "abs3"),
+        _B("mus", "brzuch_d", [(103, 190), (111, 190), (119, 190), (118, 203), (114, 216), (108, 228), (103, 234),
+                               (103, 234)], True, "abs4"),
+        _B("mus", "skosne", [(123, 138), (127, 140), (131, 150), (138, 152), (141, 160), (139, 176), (137, 192),
+                             (137, 204), (133, 214), (126, 222), (119, 230), (119, 230), (119, 214), (121, 196),
+                             (122, 176), (122, 156)]),
+        _B("mus", "biceps", [(148, 112), (154, 108), (160, 114), (163, 126), (163, 140), (160, 153), (156, 164),
+                             (153, 172), (153, 172), (150, 162), (147, 148), (146, 132), (146, 120)]),
+        _B("mus", "ramienny", [(161, 138), (165, 142), (166, 154), (163, 165), (158, 171), (158, 171), (160, 158),
+                               (160, 148)]),
+        _B("mus", "ram_prom", [(158, 166), (164, 163), (169, 170), (172, 184), (172, 198), (170, 212), (168, 222),
+                               (168, 222), (165, 206), (162, 190), (159, 176)]),
+        _B("mus", "zginacze", [(149, 172), (155, 170), (160, 178), (163, 192), (164, 208), (164, 222), (162, 232),
+                               (162, 232), (157, 222), (153, 206), (150, 190), (148, 180)]),
+        _B("mus", "przywod", [(102, 244), (110, 241), (121, 242), (127, 245), (124, 258), (118, 274), (112, 292),
+                              (108, 302), (108, 302), (104, 288), (102, 270), (101, 256)]),
+        _B("mus", "prosty_uda", [(133, 240), (138, 246), (139, 262), (136, 282), (131, 302), (126, 318), (122, 326),
+                                 (122, 326), (118, 312), (120, 292), (125, 272), (130, 254)]),
+        _B("mus", "obsz_bo", [(139, 232), (143, 244), (145, 262), (144, 282), (141, 302), (137, 318), (132, 332),
+                              (127, 338), (127, 338), (127, 324), (132, 306), (137, 286), (140, 266), (140, 248)]),
+        _B("mus", "obsz_przy", [(113, 300), (118, 304), (122, 314), (124, 326), (121, 335), (113, 337), (109, 332),
+                                (109, 318), (110, 306)]),
+        _B("deco", None, [(133, 229), (137, 231), (132, 250), (124, 272), (116, 292), (110, 310), (107, 326),
+                          (105, 324), (107, 308), (112, 290), (120, 270), (128, 248)], True, "krawiecki"),
+        _B("mus", "brzuchaty", [(106, 360), (111, 356), (116, 362), (118, 376), (117, 392), (113, 404), (109, 408),
+                                (109, 408), (107, 394), (106, 378)]),
+        _B("mus", "piszcz", [(121, 360), (127, 357), (131, 364), (133, 378), (132, 394), (129, 408), (126, 420),
+                             (124, 430), (124, 430), (122, 416), (121, 398), (120, 380)]),
+        _B("mus", "plaszcz", [(133, 382), (136, 378), (138, 390), (136, 404), (132, 416), (129, 422), (129, 422),
+                              (131, 406)], True, "plasz1"),
+        _B("mus", "plaszcz", [(107, 402), (112, 408), (114, 418), (112, 428), (110, 432), (110, 432), (108, 420)],
+           True, "plasz2"),
+    ],
+    "back": [
+        _B("top", None, [(79, 30), (79, 12), (88, 3), (100, 0), (112, 3), (121, 12), (121, 30), (118, 44), (110, 50),
+                         (100, 51), (90, 50), (82, 44)], False, "wlosy"),
+        _B("mus", "kaptury", [(101, 54), (106, 58), (110, 64), (118, 69), (130, 74), (142, 78), (148, 81), (148, 81),
+                              (138, 86), (126, 89), (114, 92), (102, 96)]),
+        _B("mus", "plecy_sr", [(102, 99), (112, 95), (124, 92), (132, 94), (128, 104), (122, 118), (116, 134),
+                               (110, 150), (105, 164), (101, 174), (101, 174)]),
+        _B("deco", None, [(130, 96), (138, 93), (146, 98), (148, 108), (146, 118), (140, 124), (132, 126), (127, 120),
+                          (127, 108)], True, "podgrzebieniowy"),
+        _B("mus", "bark_t", [(139, 83), (148, 82), (155, 87), (159, 96), (160, 106), (156, 110), (149, 104), (143, 95)]),
+        _B("mus", "bark_b", [(150, 80), (157, 83), (162, 90), (165, 101), (165, 114), (162, 124), (158, 130),
+                             (158, 130), (158, 116), (157, 104), (155, 92)]),
+        _B("mus", "najszerszy", [(131, 124), (140, 121), (147, 117), (149, 122), (144, 128), (136, 131), (130, 131)],
+           True, "obly"),
+        _B("mus", "najszerszy", [(147, 126), (146, 138), (143, 152), (140, 168), (137, 184), (135, 198), (133, 208),
+                                 (124, 210), (116, 204), (112, 192), (110, 180), (108, 170), (112, 160), (118, 148),
+                                 (126, 138), (136, 132)]),
+        _B("mus", "prostowniki", [(102, 166), (107, 164), (111, 174), (114, 190), (115, 206), (113, 220), (108, 230),
+                                  (102, 232), (102, 232)]),
+        _B("mus", "skosne", [(134, 186), (139, 182), (141, 192), (140, 204), (136, 214), (130, 216), (130, 216),
+                             (132, 204)]),
+        _B("mus", "tri_dl", [(146, 108), (152, 104), (155, 114), (156, 130), (155, 146), (152, 158), (149, 166),
+                             (149, 166), (146, 152), (144, 134), (144, 118)]),
+        _B("mus", "tri_bo", [(155, 102), (161, 104), (165, 114), (166, 130), (164, 146), (160, 158), (156, 166),
+                             (156, 166), (157, 150), (158, 134), (157, 118)]),
+        _B("mus", "ram_prom", [(163, 164), (168, 166), (171, 176), (172, 190), (170, 198), (170, 198), (167, 184),
+                               (164, 174)]),
+        _B("mus", "prost_pr", [(154, 172), (161, 170), (166, 178), (170, 192), (171, 208), (170, 222), (168, 230),
+                               (168, 230), (164, 218), (160, 204), (156, 190), (153, 180)]),
+        _B("mus", "zginacze", [(148, 174), (152, 172), (154, 186), (156, 202), (158, 218), (160, 230), (160, 230),
+                               (155, 222), (151, 206), (148, 190)]),
+        _B("mus", "posl_s", [(116, 203), (126, 198), (136, 200), (142, 208), (144, 220), (141, 230), (136, 224),
+                             (128, 218), (120, 214)]),
+        _B("mus", "posl_w", [(102, 214), (112, 210), (124, 214), (134, 222), (141, 232), (143, 246), (140, 258),
+                             (132, 266), (120, 270), (108, 270), (102, 266)]),
+        _B("mus", "przywod", [(101, 268), (106, 272), (108, 284), (106, 296), (103, 304), (103, 304), (101, 290)]),
+        _B("mus", "polscieg", [(107, 273), (116, 273), (120, 283), (121, 298), (120, 314), (117, 328), (114, 340),
+                               (114, 340), (110, 326), (107, 310), (105, 292)]),
+        _B("mus", "dwugl_uda", [(122, 273), (132, 269), (139, 278), (141, 294), (139, 312), (134, 326), (128, 338),
+                                (128, 338), (124, 324), (122, 306), (121, 288)]),
+        _B("mus", "brzuchaty", [(106, 350), (112, 346), (118, 350), (120, 362), (120, 378), (117, 390), (112, 398),
+                                (112, 398), (108, 388), (105, 370)], True, "lydka_przy"),
+        _B("mus", "brzuchaty", [(121, 350), (128, 346), (134, 352), (136, 366), (135, 380), (130, 390), (124, 394),
+                                (124, 394), (122, 378), (121, 362)], True, "lydka_boczna"),
+        _B("mus", "plaszcz", [(108, 396), (114, 402), (120, 398), (126, 396), (132, 392), (134, 402), (131, 414),
+                              (126, 422), (120, 428), (115, 428), (110, 420)]),
+    ],
+}
+# kobieta: proporcje (szerokość względem osi x = 100 zależnie od wysokości y) i własne kształty
+_FEM_SCALE = [(0, .94), (60, .92), (80, .88), (120, .9), (160, .9), (186, .86), (212, 1.03), (236, 1.08), (280, 1.04),
+              (330, .98), (460, .95)]
+
+
+def _fem_x(x, y):
+    for (y1, s1), (y2, s2) in zip(_FEM_SCALE, _FEM_SCALE[1:]):
+        if y <= y2:
+            s = s1 + (s2 - s1) * max(0.0, (y - y1)) / (y2 - y1)
+            return round(100 + (x - 100) * s, 2)
+    return round(100 + (x - 100) * _FEM_SCALE[-1][1], 2)
+
+
+_FEM_EXTRA = {
+    "front": [_B("hair", None, [(77, 30), (78, 10), (90, 0), (100, -2), (110, 0), (122, 10), (123, 30), (126, 52),
+                                (129, 72), (119, 76), (116, 52), (114, 30), (100, 22), (86, 30), (84, 52), (81, 76),
+                                (71, 72), (74, 52)], False, "wlosy_tyl")],
+    "back": [],
+}
+_FEM_REPLACE = {
+    "front": {"klatka_d": _B("mus", "klatka_d", [(102, 101), (114, 101), (127, 100), (138, 103), (145, 103),
+                                                  (145, 103), (145, 116), (142, 130), (134, 141), (122, 145),
+                                                  (110, 143), (103, 137), (102, 122)]),
+              "wlosy": _B("top", None, [(78, 28), (78, 10), (89, 1), (100, -1), (111, 1), (122, 10), (122, 28),
+                                        (118, 14), (106, 9), (94, 9), (82, 14)], False, "wlosy"),
+              "zebate1": None, "zebate2": None, "zebate3": None,
+              "abs1": _B("mus", "brzuch_g", [(103, 148), (111, 147), (119, 148), (120, 153), (119, 159), (111, 160),
+                                             (103, 160)], True, "abs1"),
+              "abs2": _B("mus", "brzuch_g", [(103, 163), (111, 163), (119, 163), (120, 168), (119, 174), (111, 175),
+                                             (103, 175)], True, "abs2"),
+              "abs3": _B("mus", "brzuch_d", [(103, 178), (111, 178), (119, 178), (119, 183), (118, 189), (111, 190),
+                                             (103, 190)], True, "abs3"),
+              "abs4": _B("mus", "brzuch_d", [(103, 193), (111, 193), (118, 193), (117, 205), (113, 218), (108, 228),
+                                             (103, 234), (103, 234)], True, "abs4"),
+              "skosne": _B("mus", "skosne", [(123, 148), (130, 148), (138, 152), (141, 160), (139, 176), (137, 192),
+                                             (137, 204), (133, 214), (126, 222), (119, 230), (119, 230), (119, 214),
+                                             (121, 196), (122, 176), (122, 158)])},
+    "back": {"wlosy": _B("top", None, [(78, 30), (79, 10), (90, 0), (100, -2), (110, 0), (121, 10), (122, 30),
+                                       (125, 54), (126, 76), (114, 84), (100, 86), (86, 84), (74, 76), (75, 54)],
+                         False, "wlosy")},
+}
+
+
+def body_model(sex="M"):
+    """Sylwetka do mapy regeneracji: {"front": [...], "back": [...]} - każdy element (rodzaj, mięsień, punkty /
+    owal, nazwa); kształty z odbiciem lustrzanym są już podwojone. sex = "K" - wersja żeńska."""
+    fem = sex == "K"
+    out = {}
+    for side in ("front", "back"):
+        items = list(_FEM_EXTRA[side]) if fem else []
+        items += _SIL + [(_FEM_REPLACE[side].get(it[4], it) if fem else it) for it in BODY_MODEL[side]]
+        res = []
+        for it in items:
+            if it is None:
+                continue
+            kind, ref, pts, mir, name = it
+            if kind == "oval":
+                x1, y1, x2, y2 = pts
+                if fem:
+                    x1, x2 = _fem_x(x1, (y1 + y2) / 2), _fem_x(x2, (y1 + y2) / 2)
+                res.append((kind, ref, (x1, y1, x2, y2), name))
+                continue
+            P = [(_fem_x(x, y), y) for x, y in pts] if fem else [tuple(p) for p in pts]
+            res.append((kind, ref, P, name))
+            if mir:
+                res.append((kind, ref, body_mirror(P), name))
+        out[side] = res
+    return out
 
 
 # --------------------------------------------------------------------------------------

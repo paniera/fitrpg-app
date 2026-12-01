@@ -145,7 +145,29 @@ pre.txt { white-space: pre-wrap; font: inherit; margin: 0; }
 svg.body { width: 100%; height: auto; max-height: 62vh; display: block; margin: 8px auto 4px; }
 svg.body .btitle { fill: var(--muted); font-size: 13px; font-weight: 700; }
 svg.body .bbase { fill: #2a3040; stroke: #3c4560; }
-svg.body .mus { cursor: pointer; }
+svg.body .mus { cursor: pointer; transition: fill .6s; }
+/* v2.3.1: mięśnie bez osobnej regeneracji (zębate, krawiecki, podgrzebieniowy) i włosy */
+svg.body .bdeco { fill: #323a4e; stroke: #45506d; stroke-width: .8; }
+svg.body .bhair { fill: #2d2622; stroke: #17120f; stroke-width: .8; }
+svg.body.fem .bhair { fill: #4a3628; }
+svg.body .bbase { stroke-width: .8; }
+.bgrp { position: relative; }
+.brow.grp { padding-right: 20px; }
+.bchev { position: absolute; right: 4px; top: 6px; color: var(--muted); font-size: 16px; transition: transform .2s; pointer-events: none; }
+.bchev.open { transform: rotate(90deg); color: var(--gold); }
+.bsub { margin: 0 0 6px 14px; padding-left: 8px; border-left: 2px solid #2b3145; }
+.brow.sub { padding: 3px 2px; }
+.brow.sub .bn { width: 128px; font-size: 12px; color: #c3c8da; }
+.brow.sub .dot { width: 9px; height: 9px; }
+.brow.sub .fbar { height: 16px; }
+.brow.sub.on .bn { color: var(--gold); font-weight: 700; }
+/* v2.3.1: instalacja jednym przyciskiem */
+.card.install { border-left: 5px solid var(--cyan); background: #12202a; }
+.card.install b .ic { margin-right: 4px; }
+/* v2.3.1: opis ćwiczenia w dungeonie */
+.exinfo { display: block; margin-top: 1px; font-weight: 400; }
+.exname { cursor: pointer; }
+.exname .ic { vertical-align: -.15em; margin-left: 2px; opacity: .85; }
 .fgrad { height: 10px; border-radius: 6px; margin: 6px 0 3px; }
 .bhint { text-align: center; font-weight: 700; margin-top: 6px; min-height: 20px; }
 .brow { display: flex; align-items: center; gap: 8px; padding: 5px 2px; border-radius: 8px; }

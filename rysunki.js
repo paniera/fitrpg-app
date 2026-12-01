@@ -184,6 +184,7 @@ const ICONS = {
   disk: `<path d="M5 3h12.4L21 6.6V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="#6aa8ff"/><rect x="7" y="3" width="9" height="6" rx=".6" fill="#e9edf6"/>` +
     `<rect x="12.6" y="4.1" width="2.1" height="3.8" rx=".5" fill="#4a6fb0"/><rect x="6" y="12" width="12" height="9" rx="1.1" fill="#f4f6fb"/>` + icLine("M8.2 15h7.6M8.2 18h5", "#9aa6c2", 1.3),
   gear: `<polygon points="${gearPts(12, 12, 10.5)}" fill="#b7c0d4" stroke="#b7c0d4" stroke-width=".8" stroke-linejoin="round"/><circle cx="12" cy="12" r="4.3" fill="#6b7590"/><circle cx="12" cy="12" r="2.3" fill="#5ccfee"/>`,
+  phone: icPhone("#5ccfee"),
   send: icPhone("#1d2433") + icLine("M12 15.6V8.4M9 11.3l3-3 3 3", "#4fd88a"),
   receive: icPhone("#1d2433") + icLine("M12 7.4v7.2M9 11.7l3 3 3-3", "#5ccfee"),
   file: `<path d="M6 2.5h8.2L19 7.3V20a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 20V4A1.5 1.5 0 0 1 6 2.5z" fill="#eef2f9"/><path d="M14.2 2.5v3.3a1.5 1.5 0 0 0 1.5 1.5H19z" fill="#b7c0d4"/>` +
@@ -233,21 +234,19 @@ function mixColor(c1, c2, u) {
   return "#" + a.map((x, k) => Math.round(x + (b[k] - x) * u).toString(16).padStart(2, "0")).join("");
 }
 
-/* sylwetka przód / tył (draw_body): mięśnie mają data-g = numer partii (BODY_GROUPS) */
+/* sylwetka przód / tył (v2.3.1: body_model z rdzenia - wersja męska albo żeńska, 30 mięśni):
+   elementy [rodzaj, mięsień, punkty / owal, nazwa]; mięśnie mają data-m = numer w B.muscles */
 function drawBody(B) {
-  const mir = pts => pts.map(([x, y]) => [200 - x, y]);
-  const sh = (pts, dx) => pts.map(([x, y]) => [x + dx, y]);
+  const mi = {}; B.muscles.forEach((m, i) => (mi[m[0]] = i));
+  const cls = { base: "bbase", deco: "bdeco", hair: "bhair", top: "bhair" };
   let o = "";
-  for (const [dx, title, side] of [[0, "PRZÓD", B.front], [270, "TYŁ", B.back]]) {
-    o += `<text x="${100 + dx}" y="-12" text-anchor="middle" class="btitle">${title}</text>`;
-    for (const [kind, p] of B.base) {
-      if (kind === "oval") { const [x1, y1, x2, y2] = p; o += `<ellipse cx="${(x1 + x2) / 2 + dx}" cy="${(y1 + y2) / 2}" rx="${(x2 - x1) / 2}" ry="${(y2 - y1) / 2}" class="bbase"/>`; }
-      else o += `<path d="${smoothClosed(sh(p, dx))}" class="bbase"/>`;
-    }
-    for (const [g, pts, m] of side) {
-      const gi = B.groups.indexOf(g);
-      for (const shape of (m ? [pts, mir(pts)] : [pts])) o += `<path d="${smoothClosed(sh(shape, dx))}" class="mus" data-g="${gi}"/>`;
+  for (const [dx, title, side] of [[0, "PRZÓD", B.front], [240, "TYŁ", B.back]]) {
+    o += `<text x="${100 + dx}" y="-16" text-anchor="middle" class="btitle">${title}</text>`;
+    for (const [kind, ref, p] of side) {
+      if (kind === "oval") { const [x1, y1, x2, y2] = p; o += `<ellipse cx="${R2((x1 + x2) / 2 + dx)}" cy="${R2((y1 + y2) / 2)}" rx="${R2((x2 - x1) / 2)}" ry="${R2((y2 - y1) / 2)}" class="bbase"/>`; continue; }
+      const d = smoothClosed(p.map(([x, y]) => [x + dx, y]));
+      o += kind === "mus" ? `<path d="${d}" class="mus" data-m="${mi[ref]}"/>` : `<path d="${d}" class="${cls[kind] || "bbase"}"/>`;
     }
   }
-  return `<svg class="body" viewBox="0 -30 470 494" role="img" aria-label="Mapa zmęczenia mięśni">${o}</svg>`;
+  return `<svg class="body${B.sex === "K" ? " fem" : ""}" viewBox="-6 -36 452 500" role="img" aria-label="Mapa zmęczenia mięśni - ${B.sex === "K" ? "sylwetka kobiety" : "sylwetka mężczyzny"}">${o}</svg>`;
 }
