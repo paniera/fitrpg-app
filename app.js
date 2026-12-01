@@ -5,7 +5,7 @@
    (animowany kod QR - fitrpg_przekaz.py, odczyt aparatem: BarcodeDetector albo jsqr.js). Trwający dungeon jest
    zapamiętany osobno (można go dokończyć po zamknięciu aplikacji). */
 "use strict";
-const APP_VERSION = "2.3-beta-mobile-20261201-a1571d26";            // podmieniane przez zbuduj_mobile.py
+const APP_VERSION = "2.3-mobile-20261201-2f97e064";            // podmieniane przez zbuduj_mobile.py
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
 const PY_FILES = ["fitrpg_core.py", "fitrpg_sync.py", "fitrpg_qrkod.py", "fitrpg_przekaz.py", "fitrpg_web.py"];
 const KEY = "fitrpg_dane", KEY_PEND = "fitrpg_serie", KEY_SYNC = "fitrpg_sync", KEY_RUN = "fitrpg_dungeon";
@@ -321,12 +321,18 @@ window.addEventListener("popstate", () => {
 /* ---------------- nawigacja ---------------- */
 // v2.2.1: ikony dolnego paska i przycisku w nagłówku - własne rysunki (rysunki.js: ic) zamiast emotek
 document.querySelectorAll("[data-ic]").forEach(el => (el.innerHTML = ic(el.dataset.ic, +(el.dataset.sz || 24))));
-document.addEventListener("pointerdown", () => FX.unlock(), { once: true, capture: true });   // v2.3: odblokowanie dźwięku
+/* v2.3: każde dotknięcie budzi dźwięk zanim padnie kliknięcie (bez opóźnienia); klik zakładki i Ustawień słychać
+   już przy dotknięciu, nie dopiero po puszczeniu palca */
+["pointerdown", "touchend"].forEach(ev => document.addEventListener(ev, () => FX.unlock(), { capture: true, passive: true }));
+document.addEventListener("pointerdown", e => {
+  const nb = e.target.closest("#nav button");
+  if (e.target.closest("#hset") || (nb && nb.dataset.tab !== S.tab)) FX.play("tap");
+}, { passive: true });
 function openSub(sub) { S.tab = "more"; S.sub = sub; S.ex = null; S.dg = null; render(); window.scrollTo(0, 0); }
 document.addEventListener("click", e => {
-  if (e.target.closest("#hset")) { FX.play("tap"); return openSub("settings"); }     // v2.3: Ustawienia w prawym górnym rogu
+  if (e.target.closest("#hset")) return openSub("settings");                        // v2.3: Ustawienia w prawym górnym rogu
   const nb = e.target.closest("#nav button");
-  if (nb) { if (nb.dataset.tab !== S.tab) FX.play("tap"); S.tab = nb.dataset.tab; S.sub = null; if (S.tab !== "train") S.ex = null; if (S.tab !== "dungeons") S.dg = null; render(); window.scrollTo(0, 0); return; }
+  if (nb) { S.tab = nb.dataset.tab; S.sub = null; if (S.tab !== "train") S.ex = null; if (S.tab !== "dungeons") S.dg = null; render(); window.scrollTo(0, 0); return; }
   if (e.target.closest("#top")) { S.tab = "more"; S.sub = "hero"; render(); window.scrollTo(0, 0); }
 });
 function render() {
@@ -517,16 +523,16 @@ function rewardKinds(lines) {
 }
 function reward({ xp, lines, up, head }) {
   const k = rewardKinds(lines);
+  const snd = k.tier >= 0 ? "badge" + k.tier : up ? "level" : k.rec ? "record" : k.quest ? "quest" : "save";
+  FX.play(snd);                                       // v2.3: dźwięk przed rysowaniem okna (bez opóźnienia)
+  FX.vibrate(k.tier >= 0 || up ? [60, 50, 140] : k.rec ? [40, 40, 90] : 30);
   sheet(`<div class="muted" style="text-align:center">${esc(head || "Ćwiczenie zapisane!")}</div>
     <div class="big" id="rxp">+${xp} XP</div>
     ${up ? `<div class="lvlup" style="color:${up.color}">▲ ${esc(up.text)}<div class="small">Ranga: ${esc(up.title)}</div></div>` : ""}
     ${lines.map(([t, c], i) => `<div class="xpline rline${k.tiers[i] >= 0 ? " bline " + pl(k.tiers[i]) : ""}" style="color:${c};--i:${Math.min(i, 12)}">${t.startsWith("✔ ") ? ic("check", 15) + " " + esc(t.slice(2)) : esc(t)}</div>`).join("")}
     <div class="btns"><button class="primary" id="ok">Super!</button></div>`, s => ($("#ok", s).onclick = closeSheet));
   FX.countUp($("#rxp"), xp);
-  const snd = k.tier >= 0 ? "badge" + k.tier : up ? "level" : k.rec ? "record" : k.quest ? "quest" : "save";
-  FX.play(snd);
   if (up && snd !== "level") setTimeout(() => FX.play("level"), 1000);
-  FX.vibrate(k.tier >= 0 || up ? [60, 50, 140] : k.rec ? [40, 40, 90] : 30);
   setTimeout(() => {                                  // cząsteczki z miejsca „+XP” (po wysunięciu okna)
     const b = $("#rxp"); if (!b) return;
     const rc = b.getBoundingClientRect(), o = { x: rc.left + rc.width / 2, y: rc.top + rc.height / 2 };

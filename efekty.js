@@ -14,20 +14,31 @@ const FX = (() => {
   const enabled = () => cfg().anim && !reduced();
   const applyAnim = () => document.documentElement.classList.toggle("noanim", !cfg().anim);
 
-  /* ---------------- dźwięk ---------------- */
+  /* ---------------- dźwięk ----------------
+     v2.3: bez opóźnienia - silnik dźwięku budzi się już przy dotknięciu ekranu (zanim przeglądarka zgłosi kliknięcie),
+     usypia dopiero po 45 s ciszy albo po schowaniu aplikacji, a dźwięk startuje od razu (bez zapasu czasu). */
   let ctx = null, idle = null;
+  const IDLE_MS = 45000;
   function audio() {
     if (!ctx) {
       try { if (navigator.audioSession) navigator.audioSession.type = "ambient"; } catch (e) { /* starsze przeglądarki */ }
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return null;
-      try { ctx = new AC(); } catch (e) { return null; }
+      try { ctx = new AC({ latencyHint: "interactive" }); } catch (e) { try { ctx = new AC(); } catch (e2) { return null; } }
+      try {                                             // cichy impuls: uruchamia tor dźwięku od razu
+        const b = ctx.createBuffer(1, 1, ctx.sampleRate), s = ctx.createBufferSource();
+        s.buffer = b; s.connect(ctx.destination); s.start(0);
+      } catch (e) { /* bez znaczenia */ }
     }
-    if (ctx.state !== "running") ctx.resume().catch(() => {});
+    if (ctx.state !== "running" && !document.hidden) ctx.resume().catch(() => {});
     clearTimeout(idle);
-    idle = setTimeout(() => { if (ctx && ctx.state === "running") ctx.suspend().catch(() => {}); }, 4000);
+    idle = setTimeout(() => { if (ctx && ctx.state === "running") ctx.suspend().catch(() => {}); }, IDLE_MS);
     return ctx;
   }
+  document.addEventListener("visibilitychange", () => {
+    if (!ctx) return;
+    if (document.hidden) { clearTimeout(idle); if (ctx.state === "running") ctx.suspend().catch(() => {}); }
+  });
   function tone(t0, freq, dur, out, { type = "sine", gain = .5, to = 0, attack = .006 } = {}) {
     const o = ctx.createOscillator(), g = ctx.createGain();
     o.type = type;
@@ -73,10 +84,10 @@ const FX = (() => {
       const out = a.createGain();
       out.gain.value = Math.pow(vol, 1.5) * .6;
       out.connect(a.destination);
-      SOUNDS[name](a.currentTime + .02, out);
+      SOUNDS[name](a.currentTime, out);                // v2.3: od razu (wcześniej +20 ms zapasu)
     } catch (e) { /* bez dźwięku */ }
   }
-  /* pierwsze dotknięcie ekranu odblokowuje dźwięk (wymóg przeglądarek) */
+  /* dotknięcie ekranu odblokowuje i budzi dźwięk (wymóg przeglądarek) - zanim padnie kliknięcie */
   function unlock() { const c = cfg(); if (c.vol > 0 || c.swVol > 0) audio(); }
   function vibrate(pattern, stopwatch = false) {
     const c = cfg();
@@ -173,5 +184,7 @@ const FX = (() => {
   }
 
   applyAnim();
-  return { cfg, set, play, unlock, vibrate, burst, countUp, enabled };
+  /* diagnostyka (konsola): stan silnika dźwięku i jego opóźnienie w milisekundach */
+  const info = () => ctx ? { state: ctx.state, base_ms: Math.round((ctx.baseLatency || 0) * 1000), out_ms: Math.round((ctx.outputLatency || 0) * 1000) } : { state: "brak" };
+  return { cfg, set, play, unlock, vibrate, burst, countUp, enabled, info };
 })();
