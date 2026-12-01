@@ -65,8 +65,8 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-APP_VERSION = "2.3.2"
-APP_VERSION_NAME = "2.3.2"   # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
+APP_VERSION = "2.3.3"
+APP_VERSION_NAME = "2.3.3"   # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
 MAX_PROFILES = 3                   # v2.2: limit profili (telefon i komputer) - przygotowanie pod wersję Pro
 NOTES_MAX = 20000                  # v2.2: maks. długość notatnika profilu (znaki)
 GREEN = "#4fd88a"            # kolor komunikatu o wykonanym zadaniu (paleta interfejsu: fitrpg.py)
@@ -4333,6 +4333,25 @@ def _s(key):
     return lambda S, D: S[key]
 
 
+def off_streak(data, today=None):
+    """v2.3.3, odznaka „Zaraz umrę”: najdłuższa i bieżąca seria kolejnych dni oznaczonych w kalendarzu jako „Przerwa”
+    (calendar_days: kind == "off"). Liczone od pierwszego dnia z ćwiczeniem do wczoraj - dzisiejszy dzień jeszcze trwa.
+    Dni regeneracji w trwającej serii treningowej i dni z lekką aktywnością nie są przerwą i przerywają odliczanie."""
+    today = today or date.today()
+    ds = [h["date"] for h in data.get("history", []) if h.get("ex")]
+    try:
+        first = date.fromisoformat(min(ds)) if ds else None
+    except ValueError:
+        first = None
+    last = today - timedelta(days=1)
+    best = cur = 0
+    if first is not None and first <= last:
+        for _, info in sorted(calendar_days(data, first, last, today).items()):
+            cur = cur + 1 if info["kind"] == "off" else 0
+            best = max(best, cur)
+    return best, cur
+
+
 def Bd(id_, name, cat, icon, desc, unit, levels, fn, exs=()):
     return dict(id=id_, name=name, cat=cat, icon=icon, desc=desc, unit=unit, levels=levels, fn=fn, exs=list(exs))
 
@@ -4379,6 +4398,7 @@ BADGES = [
     Bd("streak", "Ogień Nieustający", "Regularność", "flame", "Utrzymaj serię treningową przez {n} (do 3 dni regeneracji w tygodniu nie przerywa serii)", "dni", T6(3, 7, 14, 30, 100, 365), _s("streak_best")),
     Bd("days", "Weteran Treningu", "Regularność", "calendar", f"Liczba dni treningowych (min. {REG_MIN_XP} XP z ćwiczeń): {{n}}", "dni", T6(5, 20, 50, 100, 250, 500), _s("days_n")),
     Bd("weeks", "Stałość", "Regularność", "calendar", "{n} z co najmniej 3 dniami treningowymi", "tyg.", T6(2, 8, 20, 40, 80, 150), _s("weeks3")),
+    Bd("rip", "Zaraz umrę", "Regularność", "tomb", "Zrób sobie {n} przerwy z rzędu - dni oznaczone w kalendarzu jako „Przerwa” (dni regeneracji w serii się nie liczą)", "dni", T6(3, 5, 7, 14, 21, 30), lambda S, D: off_streak(D)[0]),
     Bd("level", "Awans", "Doświadczenie", "star", "Osiągnij poziom {n}", "poz.", T6(3, 5, 10, 20, 35, 50), _s("level")),
     Bd("sets", "Seria za Serią", "Doświadczenie", "dumbbell", "Wykonaj łącznie {n} serii", "serii", T6(25, 100, 500, 1500, 4000, 10000), _s("sets")),
     Bd("reps", "Licznik Powtórzeń", "Doświadczenie", "dumbbell", "Wykonaj łącznie {n} powtórzeń", "powt.", T6(250, 1000, 5000, 15000, 40000, 100000), _s("reps")),

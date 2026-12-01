@@ -21,8 +21,8 @@ function smoothOpen(p) {
   return d;
 }
 
-/* ikona odznaki (draw_icon) */
-function drawIcon(name, x, y, s, c) {
+/* ikona odznaki (draw_icon); bg = kolor tarczy medalu (wyryty napis na nagrobku) */
+function drawIcon(name, x, y, s, c, bg = "#141824") {
   const w = Math.max(2, Math.floor(s / 3.5)), w1 = Math.max(1, w - 1);
   const ln = (pts, ww = w) => `<polyline points="${xy(pts)}" fill="none" stroke="${c}" stroke-width="${ww}" stroke-linecap="round" stroke-linejoin="round"/>`;
   const poly = pts => `<polygon points="${xy(pts)}" fill="${c}" stroke="${c}"/>`;
@@ -45,6 +45,12 @@ function drawIcon(name, x, y, s, c) {
       ln([x + .5 * s, y - .05 * s, x + .5 * s, y + .75 * s]) + ln([x - s, y + .8 * s, x + s, y + .8 * s], w1);
     case "pullup": return ln([x - s, y - .9 * s, x + s, y - .9 * s]) + ln([x - .4 * s, y - .9 * s, x - .25 * s, y - .3 * s]) + ln([x + .4 * s, y - .9 * s, x + .25 * s, y - .3 * s]) +
       oval(x - .25 * s, y - .35 * s, x + .25 * s, y + .1 * s) + ln([x, y + .1 * s, x, y + .85 * s]);
+    case "tomb": {                                                     // v2.3.3: nagrobek z wyrytym „RIP” (odznaka „Zaraz umrę”)
+      const r = .75 * s, top = y - .25 * s, bot = y + .62 * s, f = .62 * s;
+      return `<path d="M${R2(x - r)},${R2(bot)}L${R2(x - r)},${R2(top)}A${R2(r)},${R2(r)} 0 0 1 ${R2(x + r)},${R2(top)}L${R2(x + r)},${R2(bot)}Z" fill="${c}" stroke="${c}" stroke-linejoin="round"/>` +
+        rect(x - s, bot, x + s, y + .9 * s) +
+        `<text x="${R2(x)}" y="${R2(y - .1 * s + .36 * f)}" font-size="${R2(f)}" font-weight="800" font-family="Arial,Helvetica,sans-serif" text-anchor="middle" textLength="${R2(1.12 * s)}" lengthAdjust="spacingAndGlyphs" fill="${bg}">RIP</text>`;
+    }
     case "sword": return ln([x - .7 * s, y + .8 * s, x + .7 * s, y - .8 * s]) + ln([x - .55 * s, y + .05 * s, x - .05 * s, y + .55 * s]);
     case "shield": return poly([x - .8 * s, y - .8 * s, x + .8 * s, y - .8 * s, x + .8 * s, y + .1 * s, x, y + .95 * s, x - .8 * s, y + .1 * s]);
     case "trophy": return poly([x - .7 * s, y - .8 * s, x + .7 * s, y - .8 * s, x + .5 * s, y + .1 * s, x - .5 * s, y + .1 * s]) +
@@ -118,7 +124,7 @@ function drawMedal(T, tier, icon, earned, r) {
     o += `<polygon class="glint" points="${xy([...at(a(4), r), ...at(a(5), r), ...at(a(6), r), ...at(a(6), r * .72), ...at(a(5), r * .72), ...at(a(4), r * .72)])}" fill="#ffffff"/>`;
   }
   if (!elite) o += circ(r * .72, disc, edge, Math.max(1, w - 1));
-  o += drawIcon(icon, cx, cy, r * .4, icol);
+  o += drawIcon(icon, cx, cy, r * .4, icol, elite ? "#140406" : disc);
   if (shine) o += `<g clip-path="url(#${id}c)"><rect class="mshine" x="0" y="0" width="${W}" height="${W}" fill="url(#${id}s)"/></g>`;
   if (dia) {                                                           // iskry: czteroramienne błyski w różnych chwilach
     const sp = (x, y, s, k) => { x = R2(x); y = R2(y); s = R2(Math.max(2, s)); return `<path class="spark s${k}" d="M${x} ${R2(y - s)}Q${x} ${y} ${R2(x + s)} ${y}Q${x} ${y} ${x} ${R2(y + s)}Q${x} ${y} ${R2(x - s)} ${y}Q${x} ${y} ${x} ${R2(y - s)}Z" fill="#ffffff"/>`; };
