@@ -162,10 +162,9 @@ def notes():
 
 def save_notes(text):
     """Autozapis notatnika (wywoływany po chwili od ostatniej zmiany). Nie wpływa na XP ani nic innego w grze."""
-    d, text = _d(), str(text or "")[:C.NOTES_MAX]
-    if str((d.get("notes") or {}).get("text") or "") == text:
+    d = _d()
+    if not C.set_notes(d, text):                     # v2.3: wspólna funkcja z programem na komputer
         return _j(dict(ok=True, changed=False, updated=(d.get("notes") or {}).get("updated", "")))
-    d["notes"] = {"text": text, "updated": datetime.now().isoformat(timespec="seconds")}
     S["store"].save()
     return _j(dict(ok=True, changed=True, updated=d["notes"]["updated"]))
 

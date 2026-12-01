@@ -5,7 +5,7 @@
    (animowany kod QR - fitrpg_przekaz.py, odczyt aparatem: BarcodeDetector albo jsqr.js). Trwający dungeon jest
    zapamiętany osobno (można go dokończyć po zamknięciu aplikacji). */
 "use strict";
-const APP_VERSION = "2.2.1-mobile-20261130-b60887ac";            // podmieniane przez zbuduj_mobile.py
+const APP_VERSION = "2.3-beta-mobile-20261201-a1571d26";            // podmieniane przez zbuduj_mobile.py
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
 const PY_FILES = ["fitrpg_core.py", "fitrpg_sync.py", "fitrpg_qrkod.py", "fitrpg_przekaz.py", "fitrpg_web.py"];
 const KEY = "fitrpg_dane", KEY_PEND = "fitrpg_serie", KEY_SYNC = "fitrpg_sync", KEY_RUN = "fitrpg_dungeon";
@@ -99,7 +99,7 @@ function persist(json) {                             // wywoływane z Pythona po
   if (!cs.includes(d)) { puts[`kopia:${id}:${d}`] = json; cs.push(d); cs.sort(); while (cs.length > DAILY_COPIES) dels.push(`kopia:${id}:${cs.shift()}`); }
   P.last[id] = json;
   S.saving = kvWrite(puts, dels).then(() => { if (bc) bc.postMessage({ t: "dane", id }); })
-    .catch(e => { console.error(e); toast("Nie udało się zapisać danych w pamięci telefonu - pobierz kopię (Więcej → Dane i kopie).", 7000); });
+    .catch(e => { console.error(e); toast("Nie udało się zapisać danych w pamięci telefonu - pobierz kopię (Ustawienia → Kopie zapasowe).", 7000); });
 }
 function saveReg() {
   return kvWrite({ profile: JSON.stringify({ v: 1, active: P.active, list: P.list }) }).then(() => { if (bc) bc.postMessage({ t: "profile" }); });
@@ -283,6 +283,9 @@ function refreshHeader() {
   $("#hinfo").textContent = `${h.into} / ${h.need} XP · regularność ${h.reg} · seria ${h.streak} dni`;
   $("#htoday").textContent = "+" + h.today;
   $("#nq").textContent = h.quests;
+  if (S.lastTotal != null && h.total > S.lastTotal && S.lastProfile === P.active)   // v2.3: przybyło XP - błysk paska i pierścienia
+    ["#hbar", "#ring"].forEach(s => { const el = s === "#hbar" ? $(s).parentElement : $(s); el.classList.remove("gain"); void el.offsetWidth; el.classList.add("gain"); });
+  S.lastTotal = h.total; S.lastProfile = P.active;
   const me = activeProfile();                       // spis profili: nazwa i podsumowanie aktywnego profilu
   if (me && (me.name !== h.name || me.n !== h.entries || me.xp !== h.total || me.last !== h.last)) {
     Object.assign(me, { name: h.name, n: h.entries, xp: h.total, last: h.last });
@@ -301,7 +304,7 @@ function goBack() {
   if (!$("#modal").hidden) { closeSheet(); return true; }
   if (S.tab === "train" && S.ex) { S.ex = null; render(); return true; }
   if (S.tab === "dungeons" && S.dg && !getRun()) { S.dg = null; render(); return true; }
-  if (S.tab === "more" && S.sub) { S.sub = null; render(); window.scrollTo(0, 0); return true; }
+  if (S.tab === "more" && S.sub) { S.sub = SUB_PARENT[S.sub] || null; render(); window.scrollTo(0, 0); return true; }
   if (S.tab !== "train") { S.tab = "train"; S.sub = null; S.ex = null; S.dg = null; render(); window.scrollTo(0, 0); return true; }
   return false;
 }
@@ -316,13 +319,14 @@ window.addEventListener("popstate", () => {
 });
 
 /* ---------------- nawigacja ---------------- */
-// v2.2.1: ikony dolnego paska i przycisku profili - własne rysunki (rysunki.js: ic) zamiast emotek
+// v2.2.1: ikony dolnego paska i przycisku w nagłówku - własne rysunki (rysunki.js: ic) zamiast emotek
 document.querySelectorAll("[data-ic]").forEach(el => (el.innerHTML = ic(el.dataset.ic, +(el.dataset.sz || 24))));
+document.addEventListener("pointerdown", () => FX.unlock(), { once: true, capture: true });   // v2.3: odblokowanie dźwięku
 function openSub(sub) { S.tab = "more"; S.sub = sub; S.ex = null; S.dg = null; render(); window.scrollTo(0, 0); }
 document.addEventListener("click", e => {
-  if (e.target.closest("#hprof")) return profileQuick();
+  if (e.target.closest("#hset")) { FX.play("tap"); return openSub("settings"); }     // v2.3: Ustawienia w prawym górnym rogu
   const nb = e.target.closest("#nav button");
-  if (nb) { S.tab = nb.dataset.tab; S.sub = null; if (S.tab !== "train") S.ex = null; if (S.tab !== "dungeons") S.dg = null; render(); window.scrollTo(0, 0); return; }
+  if (nb) { if (nb.dataset.tab !== S.tab) FX.play("tap"); S.tab = nb.dataset.tab; S.sub = null; if (S.tab !== "train") S.ex = null; if (S.tab !== "dungeons") S.dg = null; render(); window.scrollTo(0, 0); return; }
   if (e.target.closest("#top")) { S.tab = "more"; S.sub = "hero"; render(); window.scrollTo(0, 0); }
 });
 function render() {
@@ -331,6 +335,8 @@ function render() {
   main().onclick = null;
   document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === S.tab));
   ({ train: renderTrain, quests: renderQuests, dungeons: renderDungeons, history: renderHistory, more: renderMore })[S.tab]();
+  const view = [S.tab, S.sub, S.ex, S.dg, S.tab === "history" ? S.hview : ""].join("/");   // v2.3: łagodne wejście nowego ekranu
+  if (view !== S.view) { S.view = view; const m = main(); m.classList.remove("enter"); void m.offsetWidth; m.classList.add("enter"); }
 }
 
 /* ---------------- TRENING: lista ---------------- */
@@ -445,7 +451,7 @@ function renderExercise() {
   $("#back").onclick = () => { S.ex = null; render(); };
   $("#fav").onclick = () => { call("toggle_fav", x.id); renderExercise(); };
   $("#add").onclick = () => addSets(x);
-  if ($("#swopen")) $("#swopen").onclick = () => betaInfo("stoper", "Stoper", () => stopwatchSheet(sec => { $("#f_t").value = fmtTime(sec); }));
+  if ($("#swopen")) $("#swopen").onclick = () => stopwatchSheet(sec => { $("#f_t").value = fmtTime(sec); });
   $("#exdate").onchange = e => { S.date = e.target.value; updateSets(); };
   main().querySelectorAll(".fields input").forEach(i => i.addEventListener("keydown", e => { if (e.key === "Enter") addSets(x); }));
   $("#sets").onclick = e => { const b = e.target.closest("[data-del]"); if (b) { S.pending[S.ex].splice(+b.dataset.del, 1); savePending(); updateSets(); } };
@@ -461,7 +467,9 @@ function addSets(x) {
   for (let i = 0; i < r.n; i++) p.push(r.set);
   savePending();
   if ($("#f_n")) $("#f_n").value = "1";
+  FX.play("add"); FX.vibrate(15);
   updateSets();
+  const last = $("#sets .item:last-child"); if (last) last.classList.add("pop");
 }
 function updateSets() {
   const sets = S.pending[S.ex] || [];
@@ -496,12 +504,36 @@ $("#modal").addEventListener("click", e => { if (e.target.id === "modal") closeS
 function infoSheet(title, text) {
   sheet(`<h2>${title === "Gotowe" ? ic("check", 22) : ""}${esc(title)}</h2><pre class="txt small">${esc(text)}</pre><div class="btns"><button id="c">OK</button></div>`, s => ($("#c", s).onclick = closeSheet));
 }
+/* v2.3: co przyniósł zapis (nowe odznaki z poziomem 0-5, rekord, zadanie) - do dźwięku, wibracji i cząsteczek */
+function rewardKinds(lines) {
+  const names = (S.T || []).map(t => t[0]), r = { tier: -1, rec: false, quest: false, tiers: [] };
+  lines.forEach(([t], i) => {
+    const m = /^★ Nowa odznaka: .* - (\S+)$/.exec(t);
+    if (m && names.includes(m[1])) { r.tiers[i] = names.indexOf(m[1]); r.tier = Math.max(r.tier, r.tiers[i]); }
+    if (/REKORD|★ Rekord/.test(t)) r.rec = true;
+    if (t.startsWith("✔ Zadanie")) r.quest = true;
+  });
+  return r;
+}
 function reward({ xp, lines, up, head }) {
+  const k = rewardKinds(lines);
   sheet(`<div class="muted" style="text-align:center">${esc(head || "Ćwiczenie zapisane!")}</div>
-    <div class="big">+${xp} XP</div>
+    <div class="big" id="rxp">+${xp} XP</div>
     ${up ? `<div class="lvlup" style="color:${up.color}">▲ ${esc(up.text)}<div class="small">Ranga: ${esc(up.title)}</div></div>` : ""}
-    ${lines.map(([t, c]) => `<div class="xpline" style="color:${c}">${t.startsWith("✔ ") ? ic("check", 15) + " " + esc(t.slice(2)) : esc(t)}</div>`).join("")}
+    ${lines.map(([t, c], i) => `<div class="xpline rline${k.tiers[i] >= 0 ? " bline " + pl(k.tiers[i]) : ""}" style="color:${c};--i:${Math.min(i, 12)}">${t.startsWith("✔ ") ? ic("check", 15) + " " + esc(t.slice(2)) : esc(t)}</div>`).join("")}
     <div class="btns"><button class="primary" id="ok">Super!</button></div>`, s => ($("#ok", s).onclick = closeSheet));
+  FX.countUp($("#rxp"), xp);
+  const snd = k.tier >= 0 ? "badge" + k.tier : up ? "level" : k.rec ? "record" : k.quest ? "quest" : "save";
+  FX.play(snd);
+  if (up && snd !== "level") setTimeout(() => FX.play("level"), 1000);
+  FX.vibrate(k.tier >= 0 || up ? [60, 50, 140] : k.rec ? [40, 40, 90] : 30);
+  setTimeout(() => {                                  // cząsteczki z miejsca „+XP” (po wysunięciu okna)
+    const b = $("#rxp"); if (!b) return;
+    const rc = b.getBoundingClientRect(), o = { x: rc.left + rc.width / 2, y: rc.top + rc.height / 2 };
+    if (k.tier >= 0) FX.burst(k.tier, o);
+    if (k.rec) FX.burst("record", o);
+    if (up) FX.burst("level", Object.assign({ color: up.color }, o));
+  }, 240);
 }
 function confirmSheet(title, text, okLabel, onOk, danger = true) {
   sheet(`<h2>${esc(title)}</h2><pre class="txt small">${esc(text)}</pre>
@@ -698,7 +730,7 @@ function renderRun(R) {
     const r = call("dungeon_stage", JSON.stringify(run), run.done, JSON.stringify(vals));
     if (!r.ok) return toast(r.error, 4000);
     R.run = r.run; R.xps.push(r.xp); setRun(R); refreshHeader();
-    if (r.last) finishRun(true); else { toast(`Etap ukończony: +${r.xp} XP`); render(); }
+    if (r.last) finishRun(true); else { toast(`Etap ukończony: +${r.xp} XP`); FX.play("stage"); FX.vibrate(25); render(); }
   };
   if ($("#dfin")) $("#dfin").onclick = () => finishRun(true);
   $("#dgive").onclick = () => {
@@ -733,15 +765,7 @@ function betaInfo(key, label, then) {
 /* ---------------- STOPER (v2.2) ----------------
    Przy ćwiczeniach na czas: start (opcjonalnie po odliczaniu 2-10 s, żeby zdążyć się ustawić), stop i wpisanie czasu
    do pola serii. Czas liczony z zegara (dokładny także przy wygaszonym ekranie); ekran nie gaśnie w trakcie. */
-let swAudio = null;
-function swBeep(freq = 880, ms = 120) {
-  try {
-    swAudio = swAudio || new (window.AudioContext || window.webkitAudioContext)();
-    const o = swAudio.createOscillator(), g = swAudio.createGain();
-    o.frequency.value = freq; g.gain.value = .15; o.connect(g); g.connect(swAudio.destination);
-    o.start(); o.stop(swAudio.currentTime + ms / 1000);
-  } catch (e) { /* bez dźwięku */ }
-}
+/* v2.3: sygnały i wibracje stopera z efekty.js, z osobną głośnością i wibracjami (Ustawienia → Dźwięki i wibracje) */
 function stopwatchSheet(onUse) {
   const delay = +(localStorage.getItem(KEY_SW_DELAY) || 0);
   const W_ = { st: "idle", t0: 0, el: 0, go: 0, timer: null, lock: null, last: -1 };
@@ -752,7 +776,8 @@ function stopwatchSheet(onUse) {
       <select id="swd">${[0, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(v => `<option value="${v}" ${v === delay ? "selected" : ""}>${v ? v + " s" : "bez opóźnienia"}</option>`).join("")}</select></div>
     <div class="btns"><button class="primary sw-main" id="swgo">Start</button></div>
     <div class="btns" id="swafter" hidden><button class="primary" id="swuse">${ic("tick", 16)}Wpisz czas do serii</button><button id="swreset">Od nowa</button></div>
-    <div class="btns"><button id="swx">Zamknij</button></div>`, s => {
+    <div class="btns"><button id="swx">Zamknij</button></div>
+    <div class="muted small center" style="margin-top:8px">Głośność i wibracje stopera: ${ic("gear", 14)} Ustawienia → Dźwięki i wibracje.</div>`, s => {
     const T = $("#swt", s), I = $("#swi", s), GO = $("#swgo", s), AF = $("#swafter", s);
     const fmt = sec => { const m = Math.floor(sec / 60), r = sec - m * 60; return `${m}:${r < 10 ? "0" : ""}${r.toFixed(1)}`; };
     const stopTimer = () => { clearInterval(W_.timer); W_.timer = null; if (W_.lock) { W_.lock.release().catch(() => {}); W_.lock = null; } };
@@ -760,26 +785,26 @@ function stopwatchSheet(onUse) {
       const now = Date.now();
       if (W_.st === "count") {
         const left = Math.ceil((W_.go - now) / 1000);
-        if (left !== W_.last) { W_.last = left; if (left > 0 && left <= 3) { swBeep(660, 90); if (navigator.vibrate) navigator.vibrate(40); } }
-        if (now >= W_.go) { W_.st = "run"; W_.t0 = W_.go; swBeep(1100, 300); if (navigator.vibrate) navigator.vibrate(200); I.textContent = "Mierzę czas…"; GO.textContent = "Stop"; GO.className = "danger sw-main"; }
+        if (left !== W_.last) { W_.last = left; if (left > 0 && left <= 3) { FX.play("swCount"); FX.vibrate(40, true); T.classList.remove("tickp"); void T.offsetWidth; T.classList.add("tickp"); } }
+        if (now >= W_.go) { W_.st = "run"; W_.t0 = W_.go; FX.play("swGo"); FX.vibrate(200, true); I.textContent = "Mierzę czas…"; GO.textContent = "Stop"; GO.className = "danger sw-main"; }
         else { T.textContent = String(left); I.textContent = "Start za… (ustaw się)"; }
       }
       if (W_.st === "run") T.textContent = fmt((now - W_.t0) / 1000);
     };
     const start = async () => {
       const d = +$("#swd", s).value; localStorage.setItem(KEY_SW_DELAY, String(d));
-      swBeep(0, 1);                                   // odblokowanie dźwięku (dotknięcie)
+      FX.unlock();                                    // odblokowanie dźwięku (dotknięcie)
       W_.lock = await wakeLock();
       AF.hidden = true; W_.last = -1;
       if (d > 0) { W_.st = "count"; W_.go = Date.now() + d * 1000; GO.textContent = "Anuluj odliczanie"; GO.className = "sw-main"; }
-      else { W_.st = "run"; W_.t0 = Date.now(); GO.textContent = "Stop"; GO.className = "danger sw-main"; I.textContent = "Mierzę czas…"; if (navigator.vibrate) navigator.vibrate(80); }
+      else { W_.st = "run"; W_.t0 = Date.now(); GO.textContent = "Stop"; GO.className = "danger sw-main"; I.textContent = "Mierzę czas…"; FX.play("swGo"); FX.vibrate(80, true); }
       W_.timer = setInterval(tick, 100); tick();
     };
     const stop = () => {
       if (W_.st === "count") { stopTimer(); W_.st = "idle"; T.textContent = "0:00.0"; I.textContent = "Odliczanie przerwane"; GO.textContent = "Start"; GO.className = "primary sw-main"; return; }
       W_.el = (Date.now() - W_.t0) / 1000; stopTimer(); W_.st = "done";
       T.textContent = fmt(W_.el); I.textContent = `Wynik: ${fmtTime(W_.el)} (do serii trafi w pełnych sekundach)`;
-      GO.hidden = true; AF.hidden = false; if (navigator.vibrate) navigator.vibrate([60, 60, 60]);
+      GO.hidden = true; AF.hidden = false; FX.play("swStop"); FX.vibrate([60, 60, 60], true);
     };
     GO.onclick = () => (W_.st === "idle" ? start() : stop());
     $("#swreset", s).onclick = () => { W_.st = "idle"; T.textContent = "0:00.0"; I.textContent = "Gotowy do startu"; GO.hidden = false; GO.textContent = "Start"; GO.className = "primary sw-main"; AF.hidden = true; };
@@ -812,7 +837,6 @@ function renderNotes() {
     clearTimeout(S.noteTimer); S.noteTimer = setTimeout(notesFlush, 700);
   };
   ta.onblur = notesFlush;
-  betaInfo("notatnik", "Notatnik");
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden) notesFlush(); });
 
@@ -852,11 +876,11 @@ const MORE = () => [
                     ["pc", "monitor", "Komputer", "dane na komputer i z powrotem (kod QR)"]]],
   ["POLEĆ I WESPRZYJ", [["share", "share", "Poleć aplikację", "kod QR do zainstalowania FitRPG"],
                     ["support", "heart", "Wesprzyj twórcę", "pomóż w rozwoju aplikacji"]]],
-  ["USTAWIENIA I POMOC", [["data", "disk", "Kopie zapasowe", "zapisz dane w pliku albo je wczytaj"],
-                    ["about", "gear", "Ustawienia aplikacji", "nazwa telefonu, wersja, aktualizacje, instalacja"]]]];
+  ["USTAWIENIA", [["settings", "gear", "Ustawienia", "dźwięki i wibracje, kopie zapasowe, wersja i aktualizacje"]]]];
 function renderMore() {
   if (S.sub) return ({ hero: renderHero, pc: renderPC, body: renderBody, records: renderRecords, badges: renderBadges, stats: renderStats,
-                       data: renderData, about: renderAbout, profiles: renderProfiles, transfer: renderTransfer, notes: renderNotes })[S.sub]();
+                       data: renderData, about: renderAbout, profiles: renderProfiles, transfer: renderTransfer, notes: renderNotes,
+                       settings: renderSettings, sound: renderSound })[S.sub]();
   main().innerHTML = MORE().map(([title, items]) => `<div class="dayhead"><span>${title}</span></div><div class="list menu">
     ${items.map(([k, icn, t, sub]) => `<div class="item tap" data-sub="${k}"><span class="mic">${ic(icn, 26)}</span><div class="nm"><b>${t}</b><span class="muted small">${esc(sub)}</span></div><span class="muted">›</span></div>`).join("")}</div>`).join("");
   main().onclick = e => {
@@ -890,8 +914,57 @@ function welcomeSheet() {
     $("#wx", s).onclick = closeSheet;
   });
 }
-const backBtn = () => `<button class="ghost back" id="mback">‹ Więcej</button>`;
-function bindBack() { $("#mback").onclick = () => { S.sub = null; render(); }; main().onclick = null; }
+/* v2.3: ekrany w Ustawieniach wracają do Ustawień (przycisk „‹” i strzałka „wstecz” telefonu) */
+const SUB_PARENT = { sound: "settings", data: "settings", about: "settings" };
+const backBtn = () => `<button class="ghost back" id="mback">‹ ${SUB_PARENT[S.sub] ? "Ustawienia" : "Więcej"}</button>`;
+function bindBack() { $("#mback").onclick = () => { S.sub = SUB_PARENT[S.sub] || null; render(); window.scrollTo(0, 0); }; main().onclick = null; }
+
+/* ---------------- USTAWIENIA (v2.3 Beta) ----------------
+   Przycisk w prawym górnym rogu i Więcej → Ustawienia: dźwięki i wibracje, kopie zapasowe, aplikacja. */
+function renderSettings() {
+  const c = FX.cfg();
+  const items = [["sound", "sound", "Dźwięki i wibracje", `dźwięki ${c.vol ? c.vol + "%" : "wyłączone"} · wibracje ${c.vib ? "wł." : "wył."} · stoper osobno`],
+                 ["data", "disk", "Kopie zapasowe", "zapisz dane w pliku albo je wczytaj"],
+                 ["about", "info", "Aplikacja", "nazwa telefonu, wersja, aktualizacje, instalacja"]];
+  main().innerHTML = backBtn() + `<div class="dayhead"><span>USTAWIENIA</span></div><div class="list menu">
+    ${items.map(([k, icn, t, sub]) => `<div class="item tap" data-sub="${k}"><span class="mic">${ic(icn, 26)}</span><div class="nm"><b>${t}</b><span class="muted small">${esc(sub)}</span></div><span class="muted">›</span></div>`).join("")}</div>
+    <div class="muted small" style="padding:8px 4px">Profil zmienisz w <b>Więcej → Profile</b>.</div>`;
+  bindBack();
+  main().onclick = e => { const it = e.target.closest("[data-sub]"); if (it) openSub(it.dataset.sub); };
+  betaInfo("ustawienia", "Ustawienia");
+}
+function renderSound() {
+  const c = FX.cfg();
+  const slider = (k, label, v) => `<div class="setrow"><div class="row"><label for="s_${k}" class="grow"><b>${label}</b></label><b class="setval" id="v_${k}">${v ? v + "%" : "wył."}</b></div>
+    <input type="range" id="s_${k}" data-k="${k}" min="0" max="100" step="5" value="${v}" aria-label="${label}" style="--v:${v}%"></div>`;
+  const toggle = (k, label, sub, on) => `<label class="setrow switch"><span class="grow"><b>${label}</b>${sub ? `<span class="muted small">${sub}</span>` : ""}</span>
+    <input type="checkbox" data-k="${k}" ${on ? "checked" : ""}><i aria-hidden="true"></i></label>`;
+  main().innerHTML = backBtn() + `<div class="card"><h3>${ic("sound", 18)}DŹWIĘKI I WIBRACJE</h3>
+    <div class="muted small">Krótkie dźwięki przy dodaniu serii, zapisie ćwiczenia, zadaniach, rekordach, nowych odznakach i awansie. Nie zatrzymują muzyki odtwarzanej w tle (np. Spotify, YouTube Music) - grają razem z nią.</div>
+    ${slider("vol", "Głośność dźwięków", c.vol)}
+    ${toggle("vib", "Wibracje", "przy dodaniu serii, nagrodach i awansie", c.vib)}
+    <div class="btns"><button id="tvol">Odtwórz próbkę</button></div></div>
+  <div class="card"><h3>${ic("stopwatch", 18)}STOPER</h3>
+    <div class="muted small">Osobne ustawienia sygnałów stopera: odliczanie przed startem, start i koniec pomiaru.</div>
+    ${slider("swVol", "Głośność stopera", c.swVol)}
+    ${toggle("swVib", "Wibracje stopera", "", c.swVib)}
+    <div class="btns"><button id="tsw">Próbka odliczania</button></div></div>
+  <div class="card"><h3>${ic("sparkle", 18)}EFEKTY</h3>
+    ${toggle("anim", "Animacje i efekty", "cząsteczki przy nowych odznakach, rekordach i awansie, połysk medali, płynne przejścia", c.anim)}</div>
+  <div class="muted small" style="padding:4px 6px">${IS_IOS ? "iPhone: przełącznik wyciszenia z boku telefonu wycisza dźwięki aplikacji. Safari nie obsługuje wibracji." : "Ustawienia dotyczą tego telefonu i wszystkich profili."}</div>`;
+  bindBack();
+  main().querySelectorAll("input[type=range]").forEach(r => {
+    r.oninput = () => { FX.set(r.dataset.k, +r.value); r.style.setProperty("--v", r.value + "%"); $("#v_" + r.dataset.k).textContent = +r.value ? r.value + "%" : "wył."; };
+    r.onchange = () => FX.play(r.dataset.k === "swVol" ? "swCount" : "save");
+  });
+  main().querySelectorAll("input[type=checkbox]").forEach(b => (b.onchange = () => {
+    FX.set(b.dataset.k, b.checked);
+    if (b.checked && b.dataset.k !== "anim") FX.vibrate(60, b.dataset.k === "swVib");
+  }));
+  $("#tvol").onclick = () => { FX.play("record"); FX.vibrate([40, 40, 90]); FX.burst("record", { y: innerHeight * .3 }); };
+  $("#tsw").onclick = () => { [0, 1, 2].forEach(i => setTimeout(() => { FX.play("swCount"); FX.vibrate(40, true); }, i * 1000)); setTimeout(() => { FX.play("swGo"); FX.vibrate(200, true); }, 3000); };
+  betaInfo("dzwieki", "Dźwięki i wibracje");
+}
 
 /* ---------------- POSTAĆ ---------------- */
 function renderHero() {
@@ -1372,7 +1445,7 @@ function applyLink(r) {
   refreshHeader(); render();
   infoSheet("Gotowe", `${r.summary}\n\nNa telefonie (profil „${me.name}”) i komputerze${r.pc_profile ? ` (profil „${r.pc_profile}”)` : ""} są teraz te same dane: wpisów ${r.entries}, XP ${r.total}.`);
 }
-/* Ustawienia aplikacji (techniczne, na dole menu Więcej): nazwa telefonu, wersja, aktualizacje, instalacja. */
+/* Ustawienia → Aplikacja (v2.3; wcześniej „Ustawienia aplikacji”): nazwa telefonu, wersja, aktualizacje, instalacja. */
 function renderAbout() {
   main().innerHTML = backBtn() + `<div class="card"><h3>TEN TELEFON</h3>
     <div class="fields"><div style="grid-column:1/-1"><label for="dname">Nazwa telefonu (widać ją na komputerze i na drugim telefonie przy przekazywaniu)</label><input id="dname" maxlength="40" value="${esc(syncMeta().name)}"></div></div></div>
@@ -1397,38 +1470,19 @@ function renderAbout() {
 /* ---------------- PROFILE (v2.1) ----------------
    Profile są niezależne (np. podopieczni trenera personalnego): każdy ma własne dane, kopie, serie w toku, dungeon
    i wymianę z komputerem. Przekazanie i wymiana z komputerem dotyczą zawsze tylko AKTYWNEGO profilu.
-   Szybkie przełączanie: przycisk z ikoną osób w nagłówku (profileQuick), zarządzanie: Więcej → Profile. */
+   Przełączanie i zarządzanie: Więcej → Profile (v2.3: przycisk w nagłówku otwiera Ustawienia). */
 const profStats = p => `${p.n ?? "?"} wpisów · ${p.xp ?? 0} XP${p.last ? " · ostatni trening " + p.last : ""}`;
 const profRows = (me, attr) => P.list.map(p => `<div class="item tap" ${attr}="${p.id}"><span class="mic">${ic(p.id === me.id ? "check" : "ring", 20)}</span>
   <div class="nm"><b>${esc(p.name)}${p.id === me.id ? ` <span class="pill on">aktywny</span>` : ""}</b><span class="muted small">${profStats(p)}</span></div><span class="muted">›</span></div>`).join("");
 function renderProfiles() {
   const me = activeProfile();
   main().innerHTML = backBtn() + `<div class="card"><h3>PROFILE</h3>
-    <div class="muted small">Każdy profil to osobna postać z własnymi treningami, XP, zadaniami i odznakami - np. dla każdego podopiecznego trenera. Dotknij profilu, aby się na niego przełączyć, zmienić nazwę albo go usunąć. Szybko przełączysz też przyciskiem ${ic("people", 16)} w prawym górnym rogu.</div></div>
+    <div class="muted small">Każdy profil to osobna postać z własnymi treningami, XP, zadaniami i odznakami - np. dla każdego podopiecznego trenera. Dotknij profilu, aby się na niego przełączyć, zmienić nazwę albo go usunąć.</div></div>
     <div class="list">${profRows(me, "data-pid")}</div>
     <div class="btns"><button class="primary" id="pnew">＋ Nowy profil</button></div>`;
   bindBack();
   $("#pnew").onclick = newProfileSheet;
   main().onclick = e => { const p = e.target.closest("[data-pid]"); if (p) profileSheet(P.list.find(x => x.id === p.dataset.pid)); };
-}
-function profileQuick() {
-  const me = activeProfile();
-  sheet(`<h2>Profile</h2><div class="muted small">Dotknij profilu, aby się na niego przełączyć.</div>
-    <div class="list" style="margin-top:8px">${profRows(me, "data-qp")}</div>
-    <div class="btns"><button id="qpn">＋ Nowy profil</button><button id="qpm">Zarządzaj</button></div>
-    <div class="btns"><button id="qpx">Zamknij</button></div>`, s => {
-    s.querySelector(".list").onclick = async e => {
-      const it = e.target.closest("[data-qp]"); if (!it) return;
-      closeSheet();
-      if (it.dataset.qp === P.active) return;
-      await switchProfile(it.dataset.qp);
-      S.tab = "train"; S.sub = null; render(); window.scrollTo(0, 0);
-      toast(`Profil: ${activeProfile().name}`);
-    };
-    $("#qpn", s).onclick = () => { closeSheet(); newProfileSheet(); };
-    $("#qpm", s).onclick = () => { closeSheet(); openSub("profiles"); };
-    $("#qpx", s).onclick = closeSheet;
-  });
 }
 /* Przekaż na inny telefon: dwie duże decyzje (wysyła / odbiera) i instrukcja krok po kroku. */
 function renderTransfer() {
@@ -1494,7 +1548,7 @@ function profileSheet(p) {
   });
 }
 function deleteSheet(p) {
-  sheet(`<h2>Usunąć profil „${esc(p.name)}”?</h2><pre class="txt small">Wszystkie dane tego profilu (treningi, XP, odznaki, kopie automatyczne) zostaną usunięte z tego telefonu. Tego nie da się cofnąć.\n\nNajpierw możesz pobrać kopię - wczytasz ją później w Dane i kopie.</pre>
+  sheet(`<h2>Usunąć profil „${esc(p.name)}”?</h2><pre class="txt small">Wszystkie dane tego profilu (treningi, XP, odznaki, kopie automatyczne) zostaną usunięte z tego telefonu. Tego nie da się cofnąć.\n\nNajpierw możesz pobrać kopię - wczytasz ją później w Ustawienia → Kopie zapasowe.</pre>
     <div class="btns"><button class="primary" id="d1">Pobierz kopię i usuń</button></div>
     <div class="btns"><button class="danger" id="d2">Usuń bez kopii</button><button id="d0">Anuluj</button></div>`, s => {
     const del = async () => { await deleteProfile(p.id); closeSheet(); render(); toast(`Profil „${p.name}” usunięty.`); };

@@ -65,8 +65,8 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-APP_VERSION = "2.2.1"
-APP_VERSION_NAME = "2.2.1"          # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
+APP_VERSION = "2.3"
+APP_VERSION_NAME = "2.3 Beta"         # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
 MAX_PROFILES = 3                   # v2.2: limit profili (telefon i komputer) - przygotowanie pod wersję Pro
 NOTES_MAX = 20000                  # v2.2: maks. długość notatnika profilu (znaki)
 GREEN = "#4fd88a"            # kolor komunikatu o wykonanym zadaniu (paleta interfejsu: fitrpg.py)
@@ -2011,6 +2011,16 @@ def fmt_time(sec):
     h, r = divmod(sec, 3600)
     m, s = divmod(r, 60)
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def set_notes(data, text, now=None):
+    """Notatnik profilu (v2.2, na komputerze od v2.3): {"text", "updated"} w danych - przechodzi z profilem.
+    Zwraca True, gdy tekst się zmienił (wtedy trzeba zapisać dane). Nie wpływa na XP ani nic innego w grze."""
+    text = str(text or "")[:NOTES_MAX]
+    if str((data.get("notes") or {}).get("text") or "") == text:
+        return False
+    data["notes"] = {"text": text, "updated": (now or datetime.now()).isoformat(timespec="seconds")}
+    return True
 
 
 def parse_num(s):

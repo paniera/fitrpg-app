@@ -1,9 +1,9 @@
 /* FitRPG MOBILE - service worker: działanie bez internetu i aktualizacje.
    Pliki aplikacji: pamięć podręczna wersji (VERSION podmieniane przez zbuduj_mobile.py - nowa wersja = nowa pamięć).
    Silnik Pyodide z CDN: osobna, trwała pamięć (pobierany raz). */
-const VERSION = "fitrpg-mobile-b60887ac";
+const VERSION = "fitrpg-mobile-a1571d26";
 const PYODIDE_CACHE = "fitrpg-pyodide-0.26.4";
-const SHELL = ["./", "index.html", "style.css", "rysunki.js", "app.js", "fitrpg_core.py", "fitrpg_sync.py", "fitrpg_web.py",
+const SHELL = ["./", "index.html", "style.css", "efekty.js", "rysunki.js", "app.js", "fitrpg_core.py", "fitrpg_sync.py", "fitrpg_web.py",
                "fitrpg_qrkod.py", "fitrpg_przekaz.py", "jsqr.js", "jsqr_LICENSE.txt",
                "manifest.json", "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png"];
 

@@ -62,27 +62,32 @@ function drawIcon(name, x, y, s, c) {
 
 /* medal (draw_medal): brąz, srebro, złoto, diament (ośmiokąt), platyna (opalizujące pasy), elita.
    v2.2.1: elita świeci jak jej napis - ognisty wieniec (czerwień, pomarańcz, złoto), ognista ikona, przesuwający się
-   połysk i pulsująca poświata (style.css: .medal.elite-m). Identyfikatory gradientów są unikalne na stronie. */
+   połysk i pulsująca poświata (style.css: .medal.elite-m). v2.3: platyna ma sam przesuwający się połysk (bez
+   poświaty), diament iskrzy - błyski na fasetach, jakby odbijał światło (.plat-m, .dia-m). Identyfikatory gradientów
+   są unikalne na stronie. */
 let medalSeq = 0;
 function drawMedal(T, tier, icon, earned, r) {
   let [, main, edge, light] = T[tier];
   if (!earned) [main, edge, light] = ["#2b3040", "#1b1f2b", "#3a4054"];
   let disc = light, icol = edge;
-  const elite = tier === 5 && earned;
+  const elite = tier === 5 && earned, plat = tier === 4 && earned, dia = tier === 3 && earned, shine = elite || plat;
   const w = Math.max(1, Math.floor(r / 9)), cx = r + 3, cy = r + 3;
   const W = 2 * r + 6, H = r >= 14 ? Math.ceil(cy + r * 1.6) : W;
   const circ = (rr, fill, stroke, sw) => `<circle cx="${cx}" cy="${cy}" r="${R2(rr)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
   const at = (a, rr) => [cx + rr * Math.cos(a), cy + rr * Math.sin(a)];
   let o = "", id = "";
-  if (elite) {
-    id = "elm" + (++medalSeq);
-    icol = `url(#${id}i)`;
-    o += `<defs><linearGradient id="${id}f" gradientUnits="userSpaceOnUse" x1="${cx - r}" y1="0" x2="${cx + r}" y2="0">` +
-      `<stop offset="0" stop-color="#ff2f45"/><stop offset=".28" stop-color="#ff8a1f"/><stop offset=".5" stop-color="#ffd447"/><stop offset=".72" stop-color="#ff8a1f"/><stop offset="1" stop-color="#ff2f45"/></linearGradient>` +
-      `<linearGradient id="${id}i" gradientUnits="userSpaceOnUse" x1="0" y1="${R2(cy + r * .45)}" x2="0" y2="${R2(cy - r * .45)}">` +
-      `<stop offset="0" stop-color="#ff3b30"/><stop offset=".5" stop-color="#ff9a2a"/><stop offset="1" stop-color="#ffe066"/></linearGradient>` +
-      `<linearGradient id="${id}s" x1="0" y1="0" x2="1" y2=".45"><stop offset=".38" stop-color="#fffbe8" stop-opacity="0"/><stop offset=".5" stop-color="#fffbe8" stop-opacity=".85"/><stop offset=".62" stop-color="#fffbe8" stop-opacity="0"/></linearGradient>` +
-      `<clipPath id="${id}c"><circle cx="${cx}" cy="${cy}" r="${r}"/></clipPath></defs>`;
+  if (shine) {
+    id = "md" + (++medalSeq);
+    o += `<defs><linearGradient id="${id}s" x1="0" y1="0" x2="1" y2=".45"><stop offset=".38" stop-color="#fffbe8" stop-opacity="0"/><stop offset=".5" stop-color="#fffbe8" stop-opacity="${elite ? .85 : .75}"/><stop offset=".62" stop-color="#fffbe8" stop-opacity="0"/></linearGradient>` +
+      `<clipPath id="${id}c"><circle cx="${cx}" cy="${cy}" r="${r}"/></clipPath>`;
+    if (elite) {
+      icol = `url(#${id}i)`;
+      o += `<linearGradient id="${id}f" gradientUnits="userSpaceOnUse" x1="${cx - r}" y1="0" x2="${cx + r}" y2="0">` +
+        `<stop offset="0" stop-color="#ff2f45"/><stop offset=".28" stop-color="#ff8a1f"/><stop offset=".5" stop-color="#ffd447"/><stop offset=".72" stop-color="#ff8a1f"/><stop offset="1" stop-color="#ff2f45"/></linearGradient>` +
+        `<linearGradient id="${id}i" gradientUnits="userSpaceOnUse" x1="0" y1="${R2(cy + r * .45)}" x2="0" y2="${R2(cy - r * .45)}">` +
+        `<stop offset="0" stop-color="#ff3b30"/><stop offset=".5" stop-color="#ff9a2a"/><stop offset="1" stop-color="#ffe066"/></linearGradient>`;
+    }
+    o += `</defs>`;
   }
   if (r >= 14) {                                                       // wstążki
     const rb = elite ? "#8a0f18" : edge;
@@ -108,10 +113,19 @@ function drawMedal(T, tier, icon, earned, r) {
       o += circ(r, "none", edge, w);
     }
   }
+  if (dia) {                                                           // odbłysk na dwóch górnych fasetach
+    const a = k => Math.PI / 8 + Math.PI * 2 * k / 8;
+    o += `<polygon class="glint" points="${xy([...at(a(4), r), ...at(a(5), r), ...at(a(6), r), ...at(a(6), r * .72), ...at(a(5), r * .72), ...at(a(4), r * .72)])}" fill="#ffffff"/>`;
+  }
   if (!elite) o += circ(r * .72, disc, edge, Math.max(1, w - 1));
   o += drawIcon(icon, cx, cy, r * .4, icol);
-  if (elite) o += `<g clip-path="url(#${id}c)"><rect class="mshine" x="0" y="0" width="${W}" height="${W}" fill="url(#${id}s)"/></g>`;
-  return `<svg class="medal${elite ? " elite-m" : ""}" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true">${o}</svg>`;
+  if (shine) o += `<g clip-path="url(#${id}c)"><rect class="mshine" x="0" y="0" width="${W}" height="${W}" fill="url(#${id}s)"/></g>`;
+  if (dia) {                                                           // iskry: czteroramienne błyski w różnych chwilach
+    const sp = (x, y, s, k) => { x = R2(x); y = R2(y); s = R2(Math.max(2, s)); return `<path class="spark s${k}" d="M${x} ${R2(y - s)}Q${x} ${y} ${R2(x + s)} ${y}Q${x} ${y} ${x} ${R2(y + s)}Q${x} ${y} ${R2(x - s)} ${y}Q${x} ${y} ${x} ${R2(y - s)}Z" fill="#ffffff"/>`; };
+    o += sp(...at(-Math.PI / 4, r * .86), r * .3, 1) + sp(...at(Math.PI * .8, r * .84), r * .22, 2) + sp(...at(Math.PI * .45, r * .5), r * .2, 3);
+  }
+  const cls = elite ? " elite-m" : plat ? " plat-m" : dia ? " dia-m" : "";
+  return `<svg class="medal${cls}" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true">${o}</svg>`;
 }
 
 /* ---------------- ikony interfejsu (v2.2.1) ----------------
@@ -189,6 +203,12 @@ const ICONS = {
   sprout: icLine("M12 21v-8.5", "#3fbf78", 2) + `<path d="M12 14.2C7.3 14.2 4.6 11.4 4.6 7.6c4.5 0 7.4 2.5 7.4 6.6z" fill="#4fd88a"/>` +
     `<path d="M12 12.6c0-4.4 2.8-7.8 7.6-7.8 0 4.8-3 7.8-7.6 7.8z" fill="#9becc0"/>` + icLine("M6.5 21h11", "#b86b2e"),
   ring: `<circle cx="12" cy="12" r="7" fill="none" stroke="#5d6479" stroke-width="2"/>`,
+  sound: `<path d="M3 9.2h3.6L12 4.6v14.8l-5.4-4.6H3z" fill="#b7c0d4" stroke="#b7c0d4" stroke-width="1" stroke-linejoin="round"/>` +
+    icLine("M15.2 9a4.3 4.3 0 0 1 0 6", "#5ccfee", 2.2) + icLine("M17.8 6.3a8 8 0 0 1 0 11.4", "#4fd88a", 2.2) + icLine("M20.3 3.8a11.6 11.6 0 0 1 0 16.4", "#f6bd47", 2),
+  info: `<circle cx="12" cy="12" r="10" fill="#6aa8ff"/><circle cx="12" cy="7.3" r="1.6" fill="#ffffff"/><rect x="10.6" y="10.2" width="2.8" height="8" rx="1.2" fill="#ffffff"/>`,
+  vibrate: `<rect x="7.5" y="3" width="9" height="18" rx="2" fill="#b7c0d4"/><rect x="8.9" y="5" width="6.2" height="12.6" rx=".7" fill="#1d2433"/>` +
+    icLine("M4.6 8.2 3 10l1.6 2-1.6 2 1.6 1.8M19.4 8.2 21 10l-1.6 2 1.6 2-1.6 1.8", "#b48cff", 1.6),
+  sparkle: `<path d="M12 2.5Q12.6 11.4 21.5 12 12.6 12.6 12 21.5 11.4 12.6 2.5 12 11.4 11.4 12 2.5z" fill="#ffd056"/><path d="M19 3.5Q19.2 5.8 21.5 6 19.2 6.2 19 8.5 18.8 6.2 16.5 6 18.8 5.8 19 3.5z" fill="#5ccfee"/>`,
   tick: icLine("M4.5 12.5l4.8 4.8L19.5 7", "currentColor", 2.8),
   close: icLine("M6.5 6.5l11 11M17.5 6.5l-11 11", "currentColor", 2.6),
   chevL: icLine("M15 4.5 7.5 12l7.5 7.5", "currentColor", 2.8),
