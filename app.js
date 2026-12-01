@@ -5,7 +5,7 @@
    (animowany kod QR - fitrpg_przekaz.py, odczyt aparatem: BarcodeDetector albo jsqr.js). Trwający dungeon jest
    zapamiętany osobno (można go dokończyć po zamknięciu aplikacji). */
 "use strict";
-const APP_VERSION = "2.3.1-beta-2-mobile-20261201-c6f307e4";            // podmieniane przez zbuduj_mobile.py
+const APP_VERSION = "2.3.2-mobile-20261201-b1f1ad18";            // podmieniane przez zbuduj_mobile.py
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
 const PY_FILES = ["fitrpg_core.py", "fitrpg_sync.py", "fitrpg_qrkod.py", "fitrpg_przekaz.py", "fitrpg_web.py"];
 const KEY = "fitrpg_dane", KEY_PEND = "fitrpg_serie", KEY_SYNC = "fitrpg_sync", KEY_RUN = "fitrpg_dungeon";
@@ -13,7 +13,7 @@ const KEY_LINK = "fitrpg_komputer", KEY_LINK_PEND = "fitrpg_komputer_wymiana";  
 const KEY_BACKUP = "fitrpg_kopia_pobrana", KEY_SNOOZE = "fitrpg_kopia_przypomnij";   // przypomnienie o kopii (v2.0)
 const PROFILE_KEYS = [KEY_PEND, KEY_RUN, KEY_LINK, KEY_BACKUP, KEY_SNOOZE];        // v2.1: osobno dla każdego profilu
 const BACKUP_DAYS = 7, DAILY_COPIES = 5;
-const SUPPORT_URL = "";              // v2.2: link do wsparcia twórcy (np. buycoffee.to) - pusty = „funkcja jeszcze niedostępna”
+const SUPPORT_URL = "https://buycoffee.to/fitrpg";   // v2.3.2: link do wsparcia twórcy (pusty = „funkcja jeszcze niedostępna”)
 const KEY_SW_DELAY = "fitrpg_stoper_opoznienie";                                // stoper: ostatnio wybrane opóźnienie startu
 const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const FORCE_NAV = localStorage.getItem("fitrpg_test_przekierowanie") === "1";    // test: zawsze przez przekierowanie
