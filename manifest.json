@@ -1,7 +1,7 @@
 {
   "name": "FitRPG - trening jako gra RPG",
   "short_name": "FitRPG",
-  "description": "Trening jako gra RPG: XP, poziomy, rekordy, zadania i odznaki.",
+  "description": "Trening jako gra RPG: XP, poziomy, rekordy, zadania, odznaki, dungeony i postać z ekwipunkiem.",
   "lang": "pl",
   "start_url": "./",
   "scope": "./",
@@ -12,8 +12,8 @@
   "related_applications": [{"platform": "webapp", "url": "https://paniera.github.io/fitrpg-app/manifest.json"}],
   "prefer_related_applications": false,
   "icons": [
-    {"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
-    {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
-    {"src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png"},
+    {"src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
   ]
 }

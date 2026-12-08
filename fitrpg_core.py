@@ -65,8 +65,8 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-APP_VERSION = "2.3.3"
-APP_VERSION_NAME = "2.3.3"   # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
+APP_VERSION = "3.0"
+APP_VERSION_NAME = "3.0"   # nazwa wersji w tytule okna, panelu bocznym i w aplikacji na telefon
 MAX_PROFILES = 3                   # v2.2: limit profili (telefon i komputer) - przygotowanie pod wersję Pro
 NOTES_MAX = 20000                  # v2.2: maks. długość notatnika profilu (znaki)
 GREEN = "#4fd88a"            # kolor komunikatu o wykonanym zadaniu (paleta interfejsu: fitrpg.py)
@@ -2288,8 +2288,8 @@ class Engine:
         wc, pw = {}, float(self.s.data["profile"]["weight"])
         for h in hist[start:]:
             ex = EX_BY_ID.get(h.get("ex"))
-            if ex is None or ex.mode not in ("R", "H") or not h.get("sets"):
-                continue
+            if ex is None or ex.mode not in ("R", "H") or not h.get("sets") or h.get("dg_void"):
+                continue                                 # Beta 1.14: etap przejścia „niemożliwego” nie jest obserwacją
             day = h["date"]
             bw = pw if self._bw_now else wc.get(day)
             if bw is None:
@@ -2931,7 +2931,7 @@ class Engine:
         ledger = d.get("xp_ledger") or {}
         for L, lu in zip(later, lus):
             sets = norm_sets(L.get("sets"))
-            if not sets:
+            if not sets or L.get("dg_void"):           # Beta 1.14: etap przejścia „technicznie niemożliwego” - bez rekordów
                 continue
             self.bw_override = self.weight_at(commit_day(L))
             try:
@@ -3057,10 +3057,10 @@ class Engine:
         dd = self.s.data.setdefault("dungeons", {"runs": {}, "records": {}, "favs": []})
         did = h["dungeon"]
         run = dd.setdefault("runs", {}).get(did)
-        if run and run.get("clears", 0) > 0:
+        ud = (h.get("undo") or {}).get("dungeon")
+        if run and run.get("clears", 0) > 0 and (ud is None or ud.get("cleared", True)):   # 1.13: nieważne nie liczone
             run["clears"] -= 1
         recs = dd.setdefault("records", {})
-        ud = (h.get("undo") or {}).get("dungeon")
         if ud is not None and ud.get("set_record"):
             if ud.get("prev_record") is None:
                 recs.pop(did, None)
@@ -3170,7 +3170,7 @@ class Engine:
             if ex is None or ex.mode != "R" or ex.f <= 0 or "e1rm" not in recs or ex.load_semantics == "band":
                 continue
             best = max([epley(ex.f * bw + (s.get("kg", 0) or 0), s.get("reps", 0) or 0)
-                        for h in d["history"] if h.get("ex") == ex.id for s in h.get("sets", [])
+                        for h in d["history"] if h.get("ex") == ex.id and not h.get("dg_void") for s in h.get("sets", [])
                         if (s.get("kg", 0) or 0) > 0] or [0.0])
             r = recs["e1rm"]
             if best > r.get("paid", r["value"]) + 1e-9:
@@ -3356,10 +3356,13 @@ def convert_history(store, engine, old_version=4):
         extra = {"ts": h.get("ts") or datetime.now().isoformat(timespec="seconds")}
         if h.get("dungeon") and name.startswith("Dungeon:"):
             dg, a = DUNGEON_BY_ID.get(h["dungeon"]), acc.get((h["dungeon"], h["date"]))
-            if not dg or not a or a["old"] <= 0:
+            tier = dg["tier"] if dg else h.get("dg_tier")        # v3.0 Beta 1.11: własny dungeon - poziom z wpisu
+            if tier is None or not a or a["old"] <= 0:
                 dropped += 1
                 continue
-            mult = DG_MULT[dg["tier"]]
+            mult = DG_MULT[int(tier)]
+            if not dg:
+                extra["dg_tier"] = int(tier)
             tb_old = old_b - round(a["old"] * (mult - 1))        # część za rekord czasu (jeśli była)
             new = round(a["new"] * (mult - 1)) + (round(tb_old * a["new"] / a["old"]) if tb_old > max(2, .02 * old_b) else 0)
             extra["dungeon"] = h["dungeon"]
@@ -3529,6 +3532,7 @@ def stage_sets(ex, st, kg=0.0, t=0.0):
 DUNGEONS = build_dungeons()
 DUNGEON_BY_ID = {x["id"]: x for x in DUNGEONS}
 
+
 # --------------------------------------------------------------------------------------
 #  DUNGEONY - PRZEBIEG (v1.3: przeniesione bez zmian z interfejsu komputera - wspólne dla komputera i telefonu)
 #  Stan przejścia (run) to zwykły słownik JSON, więc telefon może go zapamiętać i wznowić po zamknięciu aplikacji:
@@ -3583,89 +3587,513 @@ def dg_used_today(data, dg_id, today=None):
     return data.get("dungeons", {}).get("runs", {}).get(dg_id, {}).get("last") == today
 
 
-def dungeon_start(data, dg_id, now=None):
-    """Wejście do dungeonu: zużywa dzisiejsze podejście (1 dziennie). Zwraca (run, None) albo (None, komunikat).
+# v3.0 Beta 1.13 - BEZPIECZNE I JEDNORAZOWE ROZLICZANIE DUNGEONÓW (specyfikacja naprawcza 1.13, rozdz. A).
+# Jedynym źródłem prawdy jest stan wyprawy w danych profilu: data["dungeons"]["active"] (schema 2): run_id, dungeon,
+# skrót i niezmienna kopia definicji (snapshot), dzień, start i czasy etapów z zegara Pythona (ścienny + monotoniczny),
+# lista ukończonych etapów i identyfikatory ich wpisów. Obiekt "run" z interfejsu służy tylko do pokazania stanu - XP
+# etapów, premia, liczba etapów i czas są zawsze odtwarzane z historii i stanu wyprawy. Rozliczenie jest atomowe
+# i jednorazowe (klucz "dungeon_finish:<run_id>" we wpisie ukończenia + archiwum rozliczonych wypraw).
+# Zegar: odcinki porównywane zegarem monotonicznym tylko w tym samym uruchomieniu (BOOT_ID). Odcinek, w którym zegar
+# ścienny poszedł do tyłu albo wyraźnie wolniej niż monotoniczny, czyni pomiar niepewnym (dg_unc). Odcinek, w którym
+# ścienny poszedł wyraźnie szybciej (uśpienie telefonu albo przestawiony zegar) albo po ponownym uruchomieniu aplikacji -
+# ma dolną granicę z zegara monotonicznego (albo 0); ocena czasu (fitrpg_rzetelnosc.run_check) uznaje przejście za
+# pewne, gdy wystarcza sam czas potwierdzony, a za „niezweryfikowane”, gdy tylko czas niepotwierdzony je tłumaczy.
+BOOT_ID = "%08x" % random.SystemRandom().getrandbits(32)     # to uruchomienie procesu (porównanie zegarów tylko w nim)
+CLOCK_SKEW_S = 5.0                                           # rozbieżność zegarów w odcinku (specyfikacja 1.13, B3)
+DG_SCHEMA = 2
+DG_MAX_DAYS = 7                                              # dłużej = pomiar niezweryfikowany, bez premii ukończenia
+DG_SETTLED_KEEP = 400                                        # tyle ostatnich rozliczonych wypraw w archiwum
+DG_MAX_KG = 1000.0
+DG_MAX_T = 24 * 3600.0
+
+
+def _bal(name, default):
+    """Stała z modułu balansu RPG (limit nagród dziennie itd.), jeśli aplikacja go wczytała - rdzeń go nie importuje
+    (działa też bez modułów RPG; wtedy wartości domyślne, takie same jak w balansie)."""
+    return getattr(sys.modules.get("fitrpg_rpg_balans"), name, default)
+
+
+def _dg_hash(dg):
+    raw = json.dumps([[s["ex"], s["sets"], s["amt"]] for s in dg["stages"]], separators=(",", ":"))
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def _clock():
+    return round(time.time(), 3), time.monotonic()
+
+
+def _profile_fp(data):
+    p = data.get("profile") or {}
+    raw = json.dumps([p.get(k) for k in ("sex", "age", "height", "weight")], separators=(",", ":"), default=str)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10]
+
+
+def _dg_snapshot(dg, data):
+    """Niezmienna kopia definicji na starcie wyprawy (zmiana / usunięcie definicji w trakcie nic nie zmienia)."""
+    snap = dict(name=dg["name"], tier=int(dg["tier"]), stage_count=len(dg["stages"]),
+                stage_ids=[int(s["ex"]) for s in dg["stages"]], stages=copy.deepcopy(dg["stages"]),
+                profile_fingerprint=_profile_fp(data), custom=str(dg["id"]).startswith("cu:"))
+    for k in ("base", "cat", "gear", "score", "expected_min", "est_share", "xp_k", "tid"):
+        if k in dg:
+            snap[k] = copy.deepcopy(dg[k])
+    return snap
+
+
+def _snap_def(a):
+    """Definicja dungeonu wyprawy z kopii zapisanej na starcie."""
+    s = a["snapshot"]
+    return dict(id=a["dg"], name=s["name"], tier=int(s["tier"]), stages=s["stages"], base=s.get("base", s["name"]),
+                cat=s.get("cat", ""), gear=s.get("gear", ""), custom=bool(s.get("custom")),
+                **{k: s[k] for k in ("score", "expected_min", "est_share", "xp_k", "tid") if k in s})
+
+
+def dg_of(run):
+    """Definicja dungeonu przejścia: kopia własnego dungeonu w widoku wyprawy albo wbudowany (DUNGEON_BY_ID)."""
+    return run.get("cdg") or DUNGEON_BY_ID[run["dg"]]
+
+
+def _migrate_active(data, a):
+    """Stan wyprawy z Bety 1.12 (bez "schema") -> schema 2. Idempotentne; nieznany dungeon = brak stanu."""
+    dg = DUNGEON_BY_ID.get(a.get("dg"))
+    if dg is None:
+        return None
+    ents = sorted((h for h in data.get("history", []) if h.get("run") == a["id"] and h.get("ex")),
+                  key=lambda h: int(h.get("stage", 0) or 0))
+    try:
+        t0 = float(a.get("t0") or 0.0)
+    except (TypeError, ValueError):
+        t0 = 0.0
+    day = ents[0]["date"] if ents else (date.fromtimestamp(t0).isoformat() if t0 > 0 else date.today().isoformat())
+    return dict(schema=DG_SCHEMA, id=a["id"], dg=dg["id"], h=a.get("h") or _dg_hash(dg), day=day, started_at=t0,
+                started_mono=a.get("m0"), boot=a.get("boot"), dev=str(a.get("dev") or "")[:24],
+                status=a.get("status") or "active", bad=1 if a.get("bad") else 0,
+                completed_stages=[int(h.get("stage", 0) or 0) for h in ents], stage_events=[h.get("eid") for h in ents],
+                stage_measurements=[dict(s) for s in (a.get("st") or []) if isinstance(s, dict)],
+                snapshot=_dg_snapshot(dg, data), lvl0=level_info(data.get("total_xp", 0.0))[0], lines=[])
+
+
+def dg_active(data):
+    """Aktywna wyprawa (stan autorytatywny, schema 2) albo None."""
+    dd = data.get("dungeons")
+    if not isinstance(dd, dict):
+        return None
+    a = dd.get("active")
+    if not isinstance(a, dict) or not a.get("id"):
+        return None
+    if a.get("schema") != DG_SCHEMA:
+        a = _migrate_active(data, a)
+        if a is None:
+            dd.pop("active", None)
+            return None
+        dd["active"] = a
+    return a if a.get("status") == "active" else None
+
+
+def _entry_base(h):
+    """XP z samych serii wpisu (dokładnie, z danych cofania: całe XP wpisu minus premie) - do premii za ukończenie."""
+    u = h.get("undo") or {}
+    try:
+        if u.get("total") is not None:
+            return max(0.0, float(u["total"]) - float(h.get("bonus") or 0))
+        return max(0.0, float(h.get("xp") or 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def run_view(data, a):
+    """Widok wyprawy dla interfejsu - odtworzony z historii (wpisy z tym run_id) i stanu wyprawy, nie z danych klienta."""
+    base = total = 0.0
+    groups = {}
+    for h in data.get("history", []):
+        if h.get("run") != a["id"] or not h.get("ex"):
+            continue
+        b = _entry_base(h)
+        base += b
+        try:
+            total += float((h.get("undo") or {}).get("total", b + float(h.get("bonus") or 0)))
+        except (TypeError, ValueError):
+            total += b
+        ex = EX_BY_ID.get(h.get("ex"))
+        for g, w in (ex.gw.items() if ex else ()):
+            groups[g] = groups.get(g, 0.0) + b * w
+    s = a["snapshot"]
+    v = dict(dg=a["dg"], rid=a["id"], start=float(a.get("started_at") or 0.0), done=len(a.get("completed_stages", [])),
+             base=base, total=total, groups=groups, lines=[list(x) for x in a.get("lines", [])], day=a.get("day", ""),
+             lvl0=a.get("lvl0", 0), tier=int(s["tier"]), n=int(s["stage_count"]), name=s["name"])
+    if s.get("custom"):
+        v["cdg"] = _snap_def(a)
+    return v
+
+
+def custom_reward_used(data, day):
+    """Pełna nagroda za własny dungeon tego dnia już jest (limit dla wszystkich własnych dungeonów razem)."""
+    return dg_full_rewards(data, day, custom=True) >= int(_bal("CUSTOM_DG_DAILY_FULL_REWARD_CAP", 1))
+
+
+def dg_full_rewards(data, day, custom=False):
+    """Liczba przejść z pełną nagrodą tego dnia (wbudowane + własne; custom=True - tylko własne). Wpisy sprzed 1.13
+    bez pola dg_full: pełna nagroda, gdy miały premię."""
+    n = 0
+    for h in data.get("history", []):
+        if not Engine.is_dungeon_bonus(h) or h.get("date") != day:
+            continue
+        if custom and not str(h.get("dungeon", "")).startswith("cu:"):
+            continue
+        if h.get("dg_full", 1 if (h.get("bonus") or 0) > 0 else 0):
+            n += 1
+    return n
+
+
+def dungeon_start(data, dg_id, now=None, dev="", cdg=None):
+    """Wejście do dungeonu: zużywa dzisiejsze podejście (1 dziennie na dungeon). Zwraca (widok wyprawy, None) albo
+    (None, komunikat). Nieudana walidacja nie zużywa podejścia. Gdy trwa inna wyprawa - odmowa (nic nie jest nadpisywane).
+    cdg - definicja własnego dungeonu (id "cu:..."; poziom i ocena policzone dla profilu przez moduł własnych dungeonów).
     Zapis danych - po stronie wywołującego."""
-    dg = DUNGEON_BY_ID[dg_id]
+    dg = cdg if isinstance(cdg, dict) else DUNGEON_BY_ID.get(str(dg_id))
+    if dg is None or not dg.get("stages"):
+        return None, "Nie ma takiego dungeonu."
     if not data["profile"].get("configured"):
         return None, "Najpierw zapisz swój profil (zakładka Postać)."
+    a = dg_active(data)
+    if a is not None:
+        return None, (f"Trwa już wyprawa: {a['snapshot']['name']}. Dokończ ją albo się poddaj, zanim wejdziesz do "
+                      f"kolejnego dungeonu.")
     today = date.today().isoformat()
-    runs = data["dungeons"]["runs"].setdefault(dg["id"], {"last": "", "clears": 0, "attempts": 0})
-    if runs["last"] == today:
+    dd = data.setdefault("dungeons", {"runs": {}, "records": {}, "favs": []})
+    runs = dd.setdefault("runs", {})
+    if (runs.get(dg["id"]) or {}).get("last") == today:
         return None, "To podejście wykorzystano już dziś. Reset o północy."
-    runs["last"] = today
-    runs["attempts"] = runs.get("attempts", 0) + 1
-    run = dict(dg=dg["id"], start=time.time() if now is None else float(now), done=0, base=0.0, total=0.0, lines=[],
-               groups={}, day=today, lvl0=level_info(data["total_xp"])[0])
-    return run, None
+    r = runs.setdefault(dg["id"], {"last": "", "clears": 0, "attempts": 0})
+    r["last"] = today
+    r["attempts"] = r.get("attempts", 0) + 1
+    t0, m0 = (float(now), None) if now is not None else _clock()
+    rid = "%012x" % random.SystemRandom().getrandbits(48)
+    a = dict(schema=DG_SCHEMA, id=rid, dg=dg["id"], h=_dg_hash(dg), day=today, started_at=t0, started_mono=m0,
+             boot=BOOT_ID, dev=str(dev or "")[:24], status="active", bad=0, completed_stages=[], stage_events=[],
+             stage_measurements=[], snapshot=_dg_snapshot(dg, data), lvl0=level_info(data.get("total_xp", 0.0))[0],
+             lines=[])
+    dd["active"] = a
+    return run_view(data, a), None
+
+
+def _dg_points(a, now_t=None, now_m=None):
+    """Punkty pomiaru wyprawy: start, etapy (i opcjonalnie teraz) -> lista (ścienny, monotoniczny, boot)."""
+    pts = [(float(a["started_at"]), a.get("started_mono"), a.get("boot"))]
+    for s in a.get("stage_measurements", []):
+        try:
+            pts.append((float(s["t"]), s.get("m"), s.get("boot")))
+        except (TypeError, ValueError, KeyError):
+            pts.append((pts[-1][0], None, None))
+    if now_t is not None:
+        pts.append((now_t, now_m, BOOT_ID))
+    return pts
+
+
+def dg_offsets(pts):
+    """(czas ścienny od startu, dolna granica czasu potwierdzonego od startu, zegar cofnięty?) dla każdego punktu.
+    Odcinek w tym samym uruchomieniu z oboma zegarami: dolna granica = czas monotoniczny (gdy ścienny nie jest od niego
+    mniejszy o ponad CLOCK_SKEW_S - wtedy zegar cofnięto); inny boot / brak zegara monotonicznego - dolna granica 0."""
+    hi, lo, back = [0.0], [0.0], False
+    for (t1, m1, b1), (t2, m2, b2) in zip(pts, pts[1:]):
+        wall = t2 - t1
+        if wall < -1.0:
+            back = True
+        if b1 is not None and b1 == b2 and m1 is not None and m2 is not None:
+            mono = max(0.0, float(m2) - float(m1))
+            if wall < mono - CLOCK_SKEW_S:
+                back = True                              # zegar ścienny przestawiony do tyłu w trakcie
+            seg_lo = max(0.0, min(wall, mono))
+        else:
+            seg_lo = 0.0                                 # po ponownym uruchomieniu - czasu nie da się potwierdzić
+        hi.append(hi[-1] + max(0.0, wall))
+        lo.append(lo[-1] + seg_lo)
+    return hi, lo, back
+
+
+def _dg_measure(a):
+    """Czas przejścia z danych profilu i dane pomiaru do wpisu ukończenia (bez czasu z interfejsu)."""
+    now_t, now_m = _clock()
+    t0 = float(a["started_at"])
+    hi, lo, back = dg_offsets(_dg_points(a, now_t, now_m))
+    took = now_t - t0
+    unc = back or bool(a.get("bad")) or took < 0
+    took = max(0.0, took)
+    meas = dict(run=a["id"], dg_t0=round(t0, 1), dg_st=[round(x, 1) for x in hi[1:-1]],
+                dg_lo=[round(x, 1) for x in lo[1:]])
+    if a.get("dev"):
+        meas["dg_dev"] = a["dev"]
+    if unc:
+        meas["dg_unc"] = 1
+    if took > DG_MAX_DAYS * 86400:
+        meas["dg_long"] = 1
+    return took, meas
+
+
+def _fin(x, lo, hi):
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) and lo <= v <= hi else None
 
 
 def dungeon_stage(engine, run, i, kg=0.0, t=0.0):
-    """Ukończenie etapu i: wpis w historii (jak zwykły trening, z oznaczeniem dungeonu i etapu) i aktualizacja run.
-    Zwraca wynik Engine.evaluate; przy złych danych rzuca InputError."""
-    dg = DUNGEON_BY_ID[run["dg"]]
-    if i != run["done"] or not 0 <= i < len(dg["stages"]):
+    """Ukończenie etapu i aktywnej wyprawy: wpis w historii (jak zwykły trening, z oznaczeniem dungeonu, etapu i run_id)
+    i dopisanie etapu do stanu wyprawy - razem albo wcale. Z obiektu run brany jest tylko run_id; numer etapu musi być
+    równy liczbie potwierdzonych etapów. Zwraca Engine.evaluate; przy złych danych rzuca InputError."""
+    d = engine.s.data
+    rid = (run or {}).get("rid")
+    a = dg_active(d)
+    if a is None or not rid or a["id"] != rid:
+        if rid and rid in ((d.get("dungeons") or {}).get("settled") or {}):
+            raise InputError("Ta wyprawa jest już zakończona - nie można dopisać etapu.")
+        raise InputError("Brak aktywnej wyprawy - wejdź do dungeonu ponownie.")
+    dg = _snap_def(a)
+    if a.get("h") != _dg_hash(dg):
+        raise InputError("Dane wyprawy nie zgadzają się z definicją dungeonu - poddaj się, żeby ją zamknąć.")
+    try:
+        i = int(i)
+    except (TypeError, ValueError):
         raise InputError("Najpierw ukończ poprzednie etapy.")
+    done = a.get("completed_stages", [])
+    if done != list(range(len(done))) or i != len(done) or not 0 <= i < len(dg["stages"]):
+        raise InputError("Najpierw ukończ poprzednie etapy.")
+    if any(h.get("run") == rid and h.get("ex") and h.get("stage") == i for h in d["history"]):
+        raise InputError("Ten etap jest już zapisany.")
     st = dg["stages"][i]
     ex = EX_BY_ID[st["ex"]]
     needs = dg_stage_needs(ex)
-    kg = float(kg) if "kg" in needs else 0.0
-    t = float(t) if "t" in needs else 0.0
+    kg = _fin(kg, 0.0, DG_MAX_KG) if "kg" in needs else 0.0
+    t = _fin(t, 0.0, DG_MAX_T) if "t" in needs else 0.0
+    if kg is None or t is None:
+        raise InputError("Wpisz poprawne liczby (ciężar 0-1000 kg, czas do 24 h).")
     if "kg" in needs and kg <= 0:
         raise InputError("Podaj ciężar (kg) użyty w tym etapie.")
     if ex.mode == "E" and t < 30:
         raise InputError("Podaj czas pokonania dystansu (min. 30 s).")
-    day = date.fromisoformat(run["day"])
+    day = date.fromisoformat(a["day"])
     sets = stage_sets(ex, st, kg, t)
     res = engine.evaluate(ex, sets, day)
-    engine.commit(ex, sets, day, res, extra={"dungeon": dg["id"], "stage": i})
-    run["done"] += 1
-    run["base"] += res["base"]
-    run["total"] += res["total"]
-    for g, wt in ex.gw.items():
-        run["groups"][g] = run["groups"].get(g, 0.0) + res["base"] * wt
-    run["lines"].append([f"Etap {i + 1}: {ex.name} +{res['total']:.0f} XP", DG_TEXT])
-    for it in res["records"]:
-        if it["ok"]:
-            run["lines"].append([f"   ★ Rekord: {rec_label(it['key'])} {rec_value(it['key'], it['new'])} +{it['bonus']} XP",
-                                 DG_GOLD])
-    for txt in progress_lines(res):
-        if txt.startswith("▲"):
-            run["lines"].append(["   " + txt, DG_GOLD])
+    t_, m_ = _clock()
+    t0 = float(a["started_at"])
+    mark = dict(t=t_, m=m_, boot=BOOT_ID)
+    hi, lo, back = dg_offsets(_dg_points(a, t_, m_))
+    extra = {"dungeon": a["dg"], "stage": i, "run": rid, "dg_t0": round(t0, 1), "dg_at": round(hi[-1], 1),
+             "dg_alo": round(lo[-1], 1)}
+    if back or a.get("bad") or not 0 <= t_ - t0 <= DG_MAX_DAYS * 86400:
+        extra["dg_unc"] = 1
+    # transakcja: kopia wszystkiego, co zmienia zapis wpisu (commit) - przy błędzie stan wraca w całości
+    key = str(ex.id)
+    snap = dict(n=len(d["history"]), total=d.get("total_xp", 0.0), groups=dict(d.get("group_xp", {})),
+                rec=copy.deepcopy(d.get("records", {}).get(key)), prog=copy.deepcopy((d.get("progress") or {}).get(key)),
+                had_prog="progress" in d and key in d["progress"], ledger=dict(d.get("xp_ledger", {})),
+                a=copy.deepcopy({k: a[k] for k in ("completed_stages", "stage_events", "stage_measurements", "lines")}))
+    try:
+        if not engine.commit(ex, sets, day, res, extra=extra, save=False):
+            raise InputError("Ten etap jest już zapisany.")
+        h = d["history"][-1]
+        a["stage_measurements"].append(mark)
+        a["completed_stages"].append(i)
+        a["stage_events"].append(h["eid"])
+        a["lines"].append([f"Etap {i + 1}: {ex.name} +{res['total']:.0f} XP", DG_TEXT])
+        for it in res["records"]:
+            if it["ok"]:
+                a["lines"].append([f"   ★ Rekord: {rec_label(it['key'])} {rec_value(it['key'], it['new'])} +{it['bonus']} XP",
+                                   DG_GOLD])
+        for txt in progress_lines(res):
+            if txt.startswith("▲"):
+                a["lines"].append(["   " + txt, DG_GOLD])
+        engine.s.save()
+    except Exception:
+        del d["history"][snap["n"]:]
+        d["total_xp"], d["group_xp"], d["xp_ledger"] = snap["total"], snap["groups"], snap["ledger"]
+        if snap["rec"] is None:
+            d.get("records", {}).pop(key, None)
+        else:
+            d.setdefault("records", {})[key] = snap["rec"]
+        if snap["had_prog"]:
+            d.setdefault("progress", {})[key] = snap["prog"]
+        else:
+            (d.get("progress") or {}).pop(key, None)
+        a.update(snap["a"])
+        engine._reset_caches()
+        raise
+    run.clear()
+    run.update(run_view(d, a))
     return res
 
 
-def dungeon_finish(engine, run, cleared, elapsed):
-    """Koniec przejścia. cleared: premia za ukończenie (× mnożnik poziomu) - wpis "ukończenie" z danymi do cofnięcia;
-    poddanie się: XP za ukończone etapy zostaje, bez mnożnika. Zwraca (linie podsumowania, premia). Odznaki, zadania
-    i zapis - po stronie wywołującego (jak po treningu).
-    v2.0: rekord czasu jest tylko zapisywany i pokazywany - bez premii XP (żeby nie opłacało się ćwiczyć byle jak, na
-    czas). Wpisy sprzed v2.0 z premią za czas zostają bez zmian (historia nie jest przeliczana)."""
+def _settle_archive(dd, rid, rec):
+    arch = dd.setdefault("settled", {})
+    arch[rid] = rec
+    if len(arch) > DG_SETTLED_KEEP:
+        for k in sorted(arch, key=lambda k: str(arch[k].get("at", "")))[:len(arch) - DG_SETTLED_KEEP]:
+            arch.pop(k, None)
+
+
+def dg_settled(data, rid):
+    """Czy wyprawa o tym run_id została już rozliczona (archiwum albo klucz idempotencji we wpisie ukończenia)."""
+    if not rid:
+        return False
+    if rid in ((data.get("dungeons") or {}).get("settled") or {}):
+        return True
+    key = "dungeon_finish:" + str(rid)
+    return any(h.get("idem") == key for h in data.get("history", []))
+
+
+def custom_loot_fraction(took_s):
+    """Własny dungeon: część łupu wg czasu przejścia (specyfikacja 1.13, E4)."""
+    for lim, f in _bal("CUSTOM_DG_LOOT_BY_TIME", ((10 * 60, .25), (20 * 60, .50), (35 * 60, .75))):
+        if took_s < lim:
+            return f
+    return 1.0
+
+
+_VOID_KEEP = ("date", "ts", "ex", "name", "sets", "xp", "bonus", "records", "undo", "eid", "xp_src", "events")
+
+
+def _void_stage_bonuses(engine, ents):
+    """Beta 1.14: etapy wyprawy, której kontrola czasu i wartości dała wynik „technicznie niemożliwe” (invalid) - zostaje
+    samo XP serii; premie za rekordy, progres i odkrycie z tych etapów nie są zaliczane, a rekordy i drabina progresu
+    wracają do stanu sprzed wyprawy (jak przy cofnięciu wpisu). Wpisy zostają w historii (ten sam eid, czas i serie)
+    z oznaczeniem dg_void=1: bez nagród RPG i bez udziału w dziennej puli surowców. Zwraca odjęte XP."""
     d = engine.s.data
-    dg = DUNGEON_BY_ID[run["dg"]]
-    day = date.fromisoformat(run["day"])
-    lines, bonus = [list(x) for x in run["lines"]], 0
-    dd = d["dungeons"]
-    if cleared:
-        mult = DG_MULT[dg["tier"]]
-        cb = int(round(run["base"] * (mult - 1)))
-        bonus += cb
-        lines.append([f"Ukończenie dungeonu ×{mult:.2f}: +{cb} XP", DG_GOLD])
-        lines.append([f"Czas przejścia: {fmt_time(elapsed)}", DG_TEXT])
-        rec = dd["records"].get(dg["id"])
-        prev_rec, set_rec = copy.deepcopy(rec), rec is None or elapsed < rec["time"]
-        if set_rec:
-            if rec is not None:
-                lines.append([f"Nowy najlepszy czas (poprzednio {fmt_time(rec['time'])})", DG_TEXT])
-            dd["records"][dg["id"]] = {"time": round(elapsed, 1), "date": date.today().isoformat()}
-        dd["runs"][dg["id"]]["clears"] = dd["runs"][dg["id"]].get("clears", 0) + 1
-        # wpis ukończenia zawsze (także przy 0 XP) - z danymi do cofnięcia licznika i rekordu czasu
-        engine.award_bonus(f"Dungeon: {dg['name']} (ukończenie)", bonus, day, run["groups"],
-                           extra={"dungeon": dg["id"], "dg_time": round(elapsed, 1)},
-                           undo_extra={"dungeon": dict(cleared=True, set_record=set_rec, prev_record=prev_rec)})
+    hist = d["history"]
+    todo = [h for h in ents if not h.get("dg_void") and h.get("ex") in EX_BY_ID]
+    if not todo:
+        return 0.0
+    pos = {id(h): k for k, h in enumerate(hist)}
+    keep = [(h, _entry_base(h)) for h in sorted(todo, key=lambda x: pos[id(x)])]
+    out = dict(entries=[], quests=[], badges=[], records=[], dungeon=[], adjusted=[], xp=0.0)
+    for h, _ in reversed(keep):                         # od najpóźniejszego - jak cofanie wpisów
+        engine._remove_one(h, out)
+    added = 0.0
+    for h, base in keep:
+        extra = {k: v for k, v in h.items() if k not in _VOID_KEEP}
+        extra.update(ts=h.get("ts"), eid=h["eid"], dg_void=1)
+        res = dict(base=base, rec_bonus=0, discovery=0, records=[], progress=engine._no_progress(), sets=[])
+        engine.commit(EX_BY_ID[h["ex"]], [dict(s) for s in h.get("sets", [])], date.fromisoformat(h["date"]), res,
+                      extra=extra, save=False)
+        added += base
+    engine._reset_caches()
+    return max(0.0, out["xp"] - added)
+
+
+def dungeon_finish(engine, run, cleared, elapsed=None):
+    """Rozliczenie wyprawy (jednorazowe). Z obiektu run brany jest tylko run_id; etapy, XP do premii i czas - z historii
+    i stanu wyprawy. cleared=True tylko przy komplecie etapów 0..N-1 (każdy raz) - inaczej InputError i nic się nie
+    zmienia. Poddanie się: XP za etapy zostaje, bez premii i łupu. Niezgodna definicja: przejście unieważnione (etapy
+    zostają jako trening). Premia i łup zależą od kontroli czasu (fitrpg_rzetelnosc.run_check) i dziennego limitu
+    pełnych nagród (DG_DAILY_FULL_REWARD_CAP; własne dungeony - osobno 1 dziennie). Zwraca (linie podsumowania,
+    premia XP). v2.0: rekord czasu bez premii XP (zasada zachowana). Odznaki, zadania - po stronie wywołującego."""
+    d = engine.s.data
+    dd = d.setdefault("dungeons", {"runs": {}, "records": {}, "favs": []})
+    rid = (run or {}).get("rid")
+    if dg_settled(d, rid):
+        raise InputError("Ta wyprawa została już rozliczona - nic się nie zmieniło.")
+    a = dg_active(d)
+    if a is None or not rid or a["id"] != rid:
+        raise InputError("Brak aktywnej wyprawy o tym identyfikatorze - nic nie zostało rozliczone.")
+    dg = _snap_def(a)
+    n = len(dg["stages"])
+    hash_ok = a.get("h") == _dg_hash(dg) and (dg["custom"] or (a["dg"] in DUNGEON_BY_ID and
+                                                              _dg_hash(DUNGEON_BY_ID[a["dg"]]) == a.get("h")))
+    ents = sorted((h for h in d["history"] if h.get("run") == rid and h.get("ex")),
+                  key=lambda h: int(h.get("stage", -1) if isinstance(h.get("stage"), int) else -1))
+    idx = [h.get("stage") for h in ents]
+    complete = (idx == list(range(n)) and a.get("completed_stages") == list(range(n))
+                and sorted(map(str, a.get("stage_events", []))) == sorted(str(h.get("eid")) for h in ents)
+                and all(h.get("dungeon") == a["dg"] for h in ents))
+    if cleared and hash_ok and not complete:
+        raise InputError(f"Ukończono {len(set(i for i in idx if isinstance(i, int)))} z {n} etapów - premię można "
+                         f"odebrać dopiero po ukończeniu wszystkich etapów.")
+    took, meas = _dg_measure(a)
+    day = date.fromisoformat(a["day"])
+    lines, bonus = [list(x) for x in a.get("lines", [])], 0
+    key = "dungeon_finish:" + rid
+    settle = dict(at=datetime.now().isoformat(timespec="seconds"), id="st:" + rid, dg=a["dg"], day=a["day"], reward=None)
+    chk = None
+    if hash_ok and ents:
+        import fitrpg_rzetelnosc as _REL                  # ocena czasu i wartości etapów (także przy poddaniu się)
+        chk = _REL.run_check(d, ents, meas, took)
+    if chk and chk["status"] == "invalid":               # Beta 1.14: bez rekordów, progresu i nagród RPG z etapów
+        void_xp = _void_stage_bonuses(engine, ents)
+        ents = sorted((h for h in d["history"] if h.get("run") == rid and h.get("ex")),
+                      key=lambda h: int(h.get("stage", -1) if isinstance(h.get("stage"), int) else -1))
+        lines = [[f"Etap {int(h['stage']) + 1}: {h.get('name', '')} +{_entry_base(h):.0f} XP (samo XP serii)", DG_TEXT]
+                 for h in ents if isinstance(h.get("stage"), int)]
+        lines.append(["Kontrola czasu i wartości: etapy technicznie niemożliwe - rekordy, progres i odkrycia z etapów nie "
+                      "zostały zaliczone" + (f" (−{void_xp:.0f} XP)" if void_xp >= 0.5 else "") + ", a etapy nie dają "
+                      "nagród RPG (monet, surowców, schematów). Zostaje samo XP serii.", DG_MUTED])
+        settle["void"] = 1
+    view = run_view(d, a)
+    a["status"] = "settled"
+    if not hash_ok:
+        settle.update(outcome="void", status="invalid")
+        lines.insert(0, ["Definicja dungeonu zmieniła się w trakcie - przejście unieważnione. Etapy zostają jako zwykły "
+                         "trening, bez premii i łupu.", DG_MUTED])
+    elif not cleared:
+        settle.update(outcome="abandoned", status="")
+        lines.insert(0, [f"Poddano się - zachowano XP za {len(ents)}/{n} etapów (bez premii i łupu).", DG_MUTED])
     else:
-        lines.insert(0, [f"Poddano się - zachowano XP za {run['done']}/{len(dg['stages'])} etapów (bez mnożnika).",
-                         DG_MUTED])
+        status = chk["status"]
+        if meas.get("dg_long"):
+            status = "unverified" if status not in ("invalid", "review") else status
+        tier = int(dg["tier"])
+        full, rw, rare, why = 0, 0.0, 0, ""
+        if status == "invalid":
+            why = "Kontrola czasu i wartości: przejście technicznie niemożliwe - bez premii ukończenia i łupu."
+        elif status in ("review", "unverified"):
+            rw = float(_bal("DG_REVIEW_LOOT", .25))
+            why = ("Przejście wymaga sprawdzenia (" + ("pomiar czasu niepewny" if status == "unverified" else
+                   "nietypowy czas albo wartości") + ") - premia ukończenia i rzadki łup wstrzymane, tylko podstawowe "
+                   "surowce.")
+        elif dg_full_rewards(d, a["day"]) >= int(_bal("DG_DAILY_FULL_REWARD_CAP", 5)):
+            why = (f"Dzienny limit pełnych nagród za dungeony ({int(_bal('DG_DAILY_FULL_REWARD_CAP', 5))}) wykorzystany - "
+                   f"etapy zapisane jako trening, bez premii ukończenia i łupu.")
+        elif dg["custom"] and custom_reward_used(d, a["day"]):
+            why = ("Dzisiejszą pełną nagrodę za własny dungeon już odebrano (1 dziennie dla wszystkich własnych) - "
+                   "etapy zapisane jako trening, bez premii ukończenia i łupu.")
+        else:
+            full, rare = 1, 1
+            rw = custom_loot_fraction(took) if dg["custom"] else 1.0
+            xp_k = max(0.0, min(1.0, float(dg.get("xp_k", 1.0)))) if dg["custom"] else 1.0
+            mult = DG_MULT[tier]
+            bonus = int(round(view["base"] * (mult - 1) * xp_k))
+            lines.append([f"Ukończenie dungeonu ×{mult:.2f}" + (f" (krótki własny dungeon: ×{xp_k:.2f} premii)"
+                                                                 if xp_k < 1 else "") + f": +{bonus} XP", DG_GOLD])
+            if rw < 1:
+                lines.append([f"Łup: {int(round(rw * 100))}% zwykłego (krótkie przejście własnego dungeonu).", DG_MUTED])
+        if why:
+            lines.append([why, DG_MUTED])
+        lines.append([f"Czas przejścia: {fmt_time(took)}", DG_TEXT])
+        set_rec, prev_rec = False, None
+        if status in ("ok", "info"):
+            rec = dd.setdefault("records", {}).get(a["dg"])
+            prev_rec, set_rec = copy.deepcopy(rec), rec is None or took < rec["time"]
+            if set_rec:
+                if rec is not None:
+                    lines.append([f"Nowy najlepszy czas (poprzednio {fmt_time(rec['time'])})", DG_TEXT])
+                dd["records"][a["dg"]] = {"time": round(took, 1), "date": date.today().isoformat()}
+        counted = status != "invalid"
+        if counted:
+            r = dd.setdefault("runs", {}).setdefault(a["dg"], {"last": a["day"], "clears": 0, "attempts": 1})
+            r["clears"] = r.get("clears", 0) + 1
+        extra = {"dungeon": a["dg"], "dg_time": round(took, 1), **meas, "dg_status": status, "dg_rw": round(rw, 3),
+                 "dg_rare": rare, "dg_full": full, "idem": key, "dg_settle": settle["id"]}
+        if chk.get("codes"):
+            extra["dg_why"] = sorted(chk["codes"])
+        if dg["custom"]:
+            extra.update(dg_tier=tier, dg_score=dg.get("score"), dg_name=dg["name"])
+        engine.award_bonus(f"Dungeon: {dg['name']} (ukończenie)", bonus, day, view["groups"], extra=extra, save=False,
+                           undo_extra={"dungeon": dict(cleared=counted, set_record=set_rec, prev_record=prev_rec)})
+        settle.update(outcome="cleared", status=status, reward=d["history"][-1].get("eid"))
+    _settle_archive(dd, rid, settle)
+    dd.pop("active", None)
+    engine.s.save()
+    run.clear()
+    run.update(view)
+    run.update(elapsed=round(took, 1), status=settle["status"], outcome=settle["outcome"])
     return lines, bonus
 
 # --------------------------------------------------------------------------------------

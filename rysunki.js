@@ -217,9 +217,44 @@ const ICONS = {
   tick: icLine("M4.5 12.5l4.8 4.8L19.5 7", "currentColor", 2.8),
   close: icLine("M6.5 6.5l11 11M17.5 6.5l-11 11", "currentColor", 2.6),
   chevL: icLine("M15 4.5 7.5 12l7.5 7.5", "currentColor", 2.8),
-  chevR: icLine("M9 4.5l7.5 7.5L9 19.5", "currentColor", 2.8),
-  camera: `<path fill="currentColor" fill-rule="evenodd" d="M4 7h3l1.6-2.4h6.8L17 7h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM12 9a4.3 4.3 0 1 0 0 8.6A4.3 4.3 0 1 0 12 9z"/><circle cx="12" cy="13.3" r="2.3" fill="currentColor"/>`,
+  chevR: icLine("M9 4.5l7.5 7.5L9 19.5", "currentColor", 2.8),  camera: `<path fill="currentColor" fill-rule="evenodd" d="M4 7h3l1.6-2.4h6.8L17 7h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM12 9a4.3 4.3 0 1 0 0 8.6A4.3 4.3 0 1 0 12 9z"/><circle cx="12" cy="13.3" r="2.3" fill="currentColor"/>`,
+  // v3.0 Beta - RPG: hełm (zakładka), monety, kłódka, wygląd, handlarz, kolekcja, zapowiadane działy
+  rpg: `<polygon points="4,13 5,7 12,3 19,7 20,13 19,21 5,21" fill="#b7c0d4"/><polygon points="12,3 19,7 20,13 19,21 12,21" fill="#8e98b0"/>` +
+    `<rect x="6" y="11.4" width="12" height="2.6" rx=".6" fill="#1b1f2b"/><rect x="11.2" y="3.2" width="1.6" height="17.6" fill="#6b7590"/><path d="M12 3C13 .8 16.8 .6 18.5 2.2 16 2.3 14 2.6 12 3z" fill="#f26d6d"/>`,
+  coin: `<circle cx="12" cy="12" r="9.5" fill="#f2c230"/><circle cx="12" cy="12" r="6.8" fill="#e0a51c"/><path d="M12 7.4l1.5 3 3.2.4-2.4 2.2.6 3.2L12 14.7l-2.9 1.5.6-3.2-2.4-2.2 3.2-.4z" fill="#fff0b0"/>`,
+  lock: `<path d="M7.5 10.5V8a4.5 4.5 0 0 1 9 0v2.5" fill="none" stroke="#b7c0d4" stroke-width="2.2"/><rect x="5" y="10.2" width="14" height="10.6" rx="2" fill="#f6bd47"/><circle cx="12" cy="15" r="1.7" fill="#5a3d10"/>`,
+  brush: `<path d="M20.5 3.5 12 12" stroke="#c49bff" stroke-width="3" stroke-linecap="round"/><path d="M11.5 11c-2.6-.6-4.8 1-5 3.6-.2 2-1.4 3.3-3 3.9 3.5 2.2 9.4 1.6 10.3-2.5.4-1.7-.4-4.3-2.3-5z" fill="#f26d6d"/><circle cx="9" cy="15.6" r="1.2" fill="#ffd0d0"/>`,
+  shop: `<path d="M3 9l1.6-5h14.8L21 9z" fill="#f26d6d"/><path d="M3 9h18v1.5a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0z" fill="#ffd0d0"/><rect x="4.5" y="12" width="15" height="9" rx="1" fill="#b7c0d4"/><rect x="9.6" y="14.5" width="4.8" height="6.5" fill="#6b7590"/>`,
+  chevU: icLine("M4.5 15l7.5-7.5 7.5 7.5", "currentColor", 2.8),
+  chevD: icLine("M4.5 9l7.5 7.5L19.5 9", "currentColor", 2.8),
+  plus: icLine("M12 5v14M5 12h14", "currentColor", 2.8),
+  minus: icLine("M5 12h14", "currentColor", 2.8),
+  qr: `<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3z" fill="none" stroke="#eef2f9" stroke-width="2"/><path d="M5.5 5.5h2v2h-2zM16.5 5.5h2v2h-2zM5.5 16.5h2v2h-2zM14 14h3v3h-3zM18 18h3v3h-3zM18 14h3v2h-3zM14 18h2v3h-2z" fill="#5ccfee"/>`,
+  book: `<path d="M3 5c3-1.2 6-1.2 9 .6v15c-3-1.8-6-1.8-9-.6z" fill="#5ccfee"/><path d="M21 5c-3-1.2-6-1.2-9 .6v15c3-1.8 6-1.8 9-.6z" fill="#2f97ba"/>` + icLine("M5.5 9c1.6-.4 3-.3 4.5.3M5.5 12.5c1.6-.4 3-.3 4.5.3", "#e9f6ff", 1.2),
+  hammer: `<rect x="10.8" y="9" width="2.4" height="12" rx="1" fill="#a87b48"/><polygon points="5,4 16,4 19,6.5 16,9 5,9" fill="#b7c0d4"/><polygon points="16,4 19,6.5 16,9" fill="#8e98b0"/>`,
+  enchant: `<rect x="9.6" y="2.5" width="4.8" height="4" rx=".8" fill="#a87b48"/><path d="M10 6.5h4v3l5 9a2 2 0 0 1-1.8 3H6.8a2 2 0 0 1-1.8-3l5-9z" fill="#d9c7ff"/><path d="M7 15h10l2 3.5a2 2 0 0 1-1.8 3H6.8a2 2 0 0 1-1.8-3z" fill="#a65cff"/>`,
+  paw: `<ellipse cx="12" cy="16" rx="5" ry="4.2" fill="#f6bd47"/><circle cx="6" cy="10.5" r="2.1" fill="#f6bd47"/><circle cx="9.6" cy="6.6" r="2.1" fill="#f6bd47"/><circle cx="14.4" cy="6.6" r="2.1" fill="#f6bd47"/><circle cx="18" cy="10.5" r="2.1" fill="#f6bd47"/>`,
+  tree: `<rect x="10.8" y="14" width="2.4" height="7.5" fill="#a87b48"/><circle cx="12" cy="9" r="6.5" fill="#4fd88a"/><circle cx="8" cy="12" r="3.8" fill="#3fbf78"/><circle cx="16" cy="12" r="3.8" fill="#2f9e62"/>`,
+  duel: `<polygon points="3,4 14,15 12.5,16.5 1.5,5.5" fill="#eef2f9"/><polygon points="21,4 10,15 11.5,16.5 22.5,5.5" fill="#aeb8cc"/>` + icLine("M8 18l3-3M16 18l-3-3", "#f6bd47", 2.4),
+  // v3.0 Beta 1.3: kryształ (waluta za regularność), skrzynia, tryb developerski
+  crystal: `<polygon points="12,2 19,8 12,22 5,8" fill="#5ccfee"/><polygon points="12,2 19,8 12,9.5" fill="#9be8ff"/><polygon points="12,2 5,8 12,9.5" fill="#c9f6ff"/>` +
+    `<polygon points="5,8 12,9.5 12,22" fill="#2f97ba"/><polygon points="19,8 12,9.5 12,22" fill="#3fb6dc"/>`,
+  chest: `<path d="M3 11h18v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 20z" fill="#8a5a32"/><path d="M3 11c0-4 2.5-6.5 9-6.5s9 2.5 9 6.5z" fill="#a8703e"/>` +
+    `<rect x="3" y="10" width="18" height="2.4" fill="#f2c230"/><rect x="10" y="9.2" width="4" height="6" rx=".8" fill="#ffd056"/><rect x="11.4" y="11.6" width="1.2" height="2.2" fill="#3a2a14"/>`,
+  dev: `<rect x="2" y="3.5" width="20" height="17" rx="2.5" fill="#1d2433" stroke="#4fd88a" stroke-width="1.4"/>` +
+    icLine("M7 9l-2.5 3L7 15M17 9l2.5 3L17 15", "#4fd88a", 1.9) + icLine("M13.2 7.5l-2.4 9", "#f6bd47", 1.9),
 };
+/* v3.0 Beta: grafika low-poly z rdzenia (fitrpg_rpg_grafika.py) - lista [[x1, y1, x2, y2, ...], kolor] na SVG.
+   Krawędź w kolorze trójkąta zakrywa szczeliny między sąsiednimi trójkątami (bez ciemnych linii). */
+function lowPoly(polys) {
+  let o = "";
+  for (const [p, c] of polys) {
+    let s = "";
+    for (let i = 0; i < p.length; i += 2) s += (i ? " " : "") + p[i] + "," + p[i + 1];
+    o += `<polygon points="${s}" fill="${c}" stroke="${c}" stroke-width=".4" stroke-linejoin="round"/>`;
+  }
+  return o;
+}
 function ic(name, size = 22, cls = "") {
   return `<svg class="ic${cls ? " " + cls : ""}" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS[name] || ""}</svg>`;
 }

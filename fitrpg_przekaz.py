@@ -30,10 +30,19 @@ import fitrpg_core as core
 import fitrpg_sync as SY
 from fitrpg_qrkod import ALNUM, capacity
 
-FORMAT = "fitrpg-profil"
-VERSION = 1
+# v3.0 Beta: własny znacznik paczki i ramek ("FB3" zamiast "FP1" w 2.3.3) - telefon z 2.3.3 nie odczyta kodów bety
+# i odwrotnie, więc dane RPG nie trafią do wersji, która ich nie zna.
+# v3.0 (pełna wersja - nazwa wersji bez „Beta”): znacznik i ramki jak w 2.3.3 ("fitrpg-profil", "FP1"), paczka w wersji 2.
+# 3.0 przyjmuje paczki z 2.3.3 (wersja 1, dane bez RPG - łączone jak zwykle), a 2.3.3 na paczkę 3.0 odpowiada
+# „zaktualizuj FitRPG na tym telefonie” (zamiast łączyć dane, których warstwy RPG nie zna).
+BETA = "beta" in core.APP_VERSION_NAME.lower()
+FORMAT_STABLE = "fitrpg-profil"    # paczka z 2.3.3 (w becie rozpoznawana tylko po to, by wyjaśnić, że nie pasuje)
+FORMAT_BETA = "fitrpg-v3beta-profil"
+FORMAT = FORMAT_BETA if BETA else FORMAT_STABLE
+VERSION = 1 if BETA else 2
 MAX_KNOWN = 5                      # tyle ostatnich stanów profilu pamięta telefon
-FRAME_RE = re.compile(r"^FP1([0-9A-Z]{4})(\d{3})(\d{3})(.*)\.$", re.S)
+FRAME_TAG = "FB3" if BETA else "FP1"
+FRAME_RE = re.compile(r"^" + FRAME_TAG + r"([0-9A-Z]{4})(\d{3})(\d{3})(.*)\.$", re.S)
 HEAD = 13                          # długość nagłówka ramki
 FRAME_VER, FRAME_ECL = 15, "L"     # domyślny rozmiar ramki: wersja 15 (77 x 77 modułów), ok. 500 bajtów danych
 _IDX = {c: i for i, c in enumerate(ALNUM)}
@@ -236,6 +245,12 @@ def decode(text):
 
 
 def check(pkg):
+    if BETA and isinstance(pkg, dict) and pkg.get("f") == FORMAT_STABLE:
+        raise TransferError("To profil z FitRPG 2.3.3 - beta przyjmuje tylko dane z FitRPG 3.0 Beta. Dane z 2.3.3 "
+                            "skopiujesz do bety z pliku kopii (Ustawienia → Kopie zapasowe → Importuj kopię z 2.3.3).")
+    if not BETA and isinstance(pkg, dict) and pkg.get("f") == FORMAT_BETA:
+        raise TransferError("To profil z testowej wersji FitRPG 3.0 Beta - pełna wersja 3.0 przyjmuje dane z wersji 3.0 "
+                            "i 2.3.3.")
     if not isinstance(pkg, dict) or pkg.get("f") != FORMAT:
         raise TransferError("To nie są dane profilu FitRPG.")
     if int(pkg.get("v", 0) or 0) > VERSION or int(pkg.get("dv", 0) or 0) > core.DATA_VERSION:
@@ -255,7 +270,7 @@ def to_frames(text, ver=FRAME_VER, ecl=FRAME_ECL):
     if n > 999:
         raise TransferError("Za dużo danych na kody QR - wyślij profil jako plik.")
     tid = "".join(secrets.choice(ALNUM[:36]) for _ in range(4))
-    return [f"FP1{tid}{i + 1:03d}{n:03d}{text[i * chunk:(i + 1) * chunk]}." for i in range(n)]
+    return [f"{FRAME_TAG}{tid}{i + 1:03d}{n:03d}{text[i * chunk:(i + 1) * chunk]}." for i in range(n)]
 
 
 def parse_frame(s):
@@ -276,7 +291,7 @@ def from_file(text):
         o = json.loads(text)
     except ValueError:
         return None
-    return check(o) if isinstance(o, dict) and o.get("f") == FORMAT else None
+    return check(o) if isinstance(o, dict) and o.get("f") in (FORMAT_STABLE, FORMAT_BETA) else None
 
 
 # --------------------------------------------------------------------------------------

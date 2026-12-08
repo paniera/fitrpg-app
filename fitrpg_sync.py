@@ -275,6 +275,17 @@ def merge3(base, local, remote, today=None):
     ld, md, bd = local.get("dungeons", {}), M.setdefault("dungeons", {"runs": {}, "records": {}, "favs": []}), \
         B.get("dungeons", {"runs": {}, "records": {}, "favs": []})
     md["favs"] = _merge_list(bd.get("favs", []), ld.get("favs", []), md.get("favs", []))
+    # v3.0 Beta 1.13: rozliczone wyprawy - suma archiwów (rozliczenia nie da się powtórzyć z drugiego telefonu);
+    # wyprawa w toku - ta z tego urządzenia, jeśli jest (i nie została już rozliczona)
+    settled = dict(md.get("settled") or {})
+    settled.update(ld.get("settled") or {})
+    if settled:
+        md["settled"] = settled
+    la = ld.get("active")
+    if isinstance(la, dict) and la.get("id") and la["id"] not in settled:
+        md["active"] = copy.deepcopy(la)
+    elif isinstance(md.get("active"), dict) and md["active"].get("id") in settled:
+        md.pop("active", None)
     # 5. podejścia do dungeonów rozpoczęte tutaj (także bez ukończonego etapu)
     if base is not None:
         gone = _run_keys(B["history"]) - _run_keys(local.get("history", []))       # przejścia cofnięte tutaj
@@ -306,6 +317,12 @@ def merge3(base, local, remote, today=None):
             seen.add(k)
             audit.append(a)
     M["xp_audit"] = audit[-500:]
+    # 8. v3.0: warstwa RPG - suma zdarzeń po id (te same nagrody i zakupy raz, sprzedaż wygrywa ze starszym widokiem),
+    #    wyposażenie i wygląd - nowsza zmiana. Nagrody wpisów cofniętych tutaj zdejmuje potem sync_rewards (_install).
+    if isinstance(local.get("rpg"), dict) or isinstance(M.get("rpg"), dict):
+        import fitrpg_rpg_storage as RS
+        M["rpg"] = RS.merge(local.get("rpg"), M.get("rpg"))
+        rep["rpg"] = True
     return M, rep
 
 

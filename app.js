@@ -5,18 +5,33 @@
    (animowany kod QR - fitrpg_przekaz.py, odczyt aparatem: BarcodeDetector albo jsqr.js). Trwający dungeon jest
    zapamiętany osobno (można go dokończyć po zamknięciu aplikacji). */
 "use strict";
-const APP_VERSION = "2.3.3-mobile-20261201-a6f979db";            // podmieniane przez zbuduj_mobile.py
+const APP_VERSION = "3.0-mobile-20261208-25412adb";            // podmieniane przez zbuduj_mobile.py
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
-const PY_FILES = ["fitrpg_core.py", "fitrpg_sync.py", "fitrpg_qrkod.py", "fitrpg_przekaz.py", "fitrpg_web.py"];
-const KEY = "fitrpg_dane", KEY_PEND = "fitrpg_serie", KEY_SYNC = "fitrpg_sync", KEY_RUN = "fitrpg_dungeon";
-const KEY_LINK = "fitrpg_komputer", KEY_LINK_PEND = "fitrpg_komputer_wymiana";   // wymiana z komputerem (kod QR)
-const KEY_BACKUP = "fitrpg_kopia_pobrana", KEY_SNOOZE = "fitrpg_kopia_przypomnij";   // przypomnienie o kopii (v2.0)
+const PY_FILES = ["fitrpg_core.py", "fitrpg_sync.py", "fitrpg_qrkod.py", "fitrpg_przekaz.py", "fitrpg_rpg_balans.py",
+                  "fitrpg_rpg_katalog.py", "fitrpg_rpg_items.py", "fitrpg_rpg_grafika.py", "fitrpg_rpg_storage.py",
+                  "fitrpg_rpg_economy.py", "fitrpg_rpg_blacksmith.py", "fitrpg_rpg_enchanting.py", "fitrpg_rpg_chests.py",
+                  "fitrpg_rpg_dev.py", "fitrpg_rpg_dungeons.py", "fitrpg_rpg_pets.py", "fitrpg_rpg_skills.py", "fitrpg_rpg_duel.py", "fitrpg_rpg_builds.py", "fitrpg_rpg_style.py", "fitrpg_rpg_craft.py", "fitrpg_rzetelnosc.py", "fitrpg_web.py"];
+/* v3.0 Beta: OSOBNA PRZESTRZEŃ DANYCH. Beta działa pod tym samym adresem co stabilna 2.3.3 (paniera.github.io), a
+   przeglądarka dzieli pamięć (IndexedDB, localStorage, Cache) w obrębie adresu - dlatego beta ma własną bazę, własny
+   magazyn, prefiks wszystkich kluczy i własny kanał między kartami. Nigdy nie czyta ani nie zmienia danych 2.3.3.
+   v3.0 (pełna wersja, FITRPG_BETA = false - efekty.js): następca 2.3.3 pod jej adresem - te same klucze, baza "fitrpg"
+   (magazyn "kv") i kanał "fitrpg". Po aktualizacji 3.0 od razu ma profile i dane z 2.3.3 (bez importu), a przy
+   pierwszym starcie zachowuje ich kopię „sprzed 3.0” (keepPre30). */
+const NS = FITRPG_NS;                                 // prefiks kluczy localStorage (efekty.js)
+const DB_NAME = FITRPG_BETA ? "fitrpg_v3beta_db" : "fitrpg", DB_STORE = FITRPG_BETA ? "profiles_v3beta" : "kv";
+const BC_NAME = FITRPG_BETA ? "fitrpg_v3beta" : "fitrpg";
+const BETA_FORMAT = "FITRPG_V3BETA";                  // znacznik plików kopii bety (2.3.3 takiego pliku nie wczyta)
+const BACKUP_FORMAT = "fitrpg-kopia-profili";         // kopia wszystkich profili w formacie 2.3.3 (pełna wersja 3.0)
+const KEY = NS + "dane", KEY_PEND = NS + "serie", KEY_SYNC = NS + "sync", KEY_RUN = NS + "dungeon";
+const KEY_LINK = NS + "komputer", KEY_LINK_PEND = NS + "komputer_wymiana";   // wymiana z komputerem (w becie wyłączona)
+const KEY_BACKUP = NS + "kopia_pobrana", KEY_SNOOZE = NS + "kopia_przypomnij";   // przypomnienie o kopii (v2.0)
 const PROFILE_KEYS = [KEY_PEND, KEY_RUN, KEY_LINK, KEY_BACKUP, KEY_SNOOZE];        // v2.1: osobno dla każdego profilu
 const BACKUP_DAYS = 7, DAILY_COPIES = 5;
 const SUPPORT_URL = "https://buycoffee.to/fitrpg";   // v2.3.2: link do wsparcia twórcy (pusty = „funkcja jeszcze niedostępna”)
-const KEY_SW_DELAY = "fitrpg_stoper_opoznienie";                                // stoper: ostatnio wybrane opóźnienie startu
+const KEY_SW_DELAY = NS + "stoper_opoznienie";                                  // stoper: ostatnio wybrane opóźnienie startu
+const PC_LINK = false;                                // v3.0: program na komputer zna tylko 2.3.3 - wymiana z komputerem ukryta
 const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-const FORCE_NAV = localStorage.getItem("fitrpg_test_przekierowanie") === "1";    // test: zawsze przez przekierowanie
+const FORCE_NAV = localStorage.getItem(NS + "test_przekierowanie") === "1";    // test: zawsze przez przekierowanie
 
 let W = null;                                        // moduł fitrpg_web (Python)
 const S = { tab: "train", sub: null, ex: null, prefill: null, moreF: false,
@@ -56,37 +71,38 @@ const safeName = s => String(s || "profil").normalize("NFD").replace(/\p{Mn}/gu,
    localStorage z dopiskiem ":<id>". Dane przechodzą przez JavaScript tylko jako tekst (bez zamiany 80.0 na 80).
    Bez IndexedDB (rzadkie przeglądarki) - to samo w localStorage. */
 const DB = { db: null, ls: false };
-const P = { active: "", list: [], copies: {}, last: {} };   // spis profili, daty kopii dziennych, ostatnio zapisane dane
-const bc = "BroadcastChannel" in window ? new BroadcastChannel("fitrpg") : null;   // zmiany w innej karcie
+const P = { active: "", list: [], copies: {}, last: {}, pre30: new Set() };   // spis profili, daty kopii dziennych, ostatnio zapisane dane, profile z kopią sprzed 3.0
+const bc = "BroadcastChannel" in window ? new BroadcastChannel(BC_NAME) : null;   // zmiany w innej karcie (tylko bety)
 const pk = k => k + ":" + P.active;
 const activeProfile = () => P.list.find(p => p.id === P.active) || P.list[0];
 function newId() { const a = new Uint8Array(6); crypto.getRandomValues(a); return [...a].map(x => x.toString(16).padStart(2, "0")).join(""); }
 function idbOpen() {
   return new Promise((ok, err) => {
     if (!("indexedDB" in window)) return err(new Error("brak IndexedDB"));
-    const r = indexedDB.open("fitrpg", 1);
-    r.onupgradeneeded = () => r.result.createObjectStore("kv");
+    const r = indexedDB.open(DB_NAME, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore(DB_STORE);
     r.onsuccess = () => ok(r.result);
     r.onerror = () => err(r.error);
     r.onblocked = () => err(new Error("baza zablokowana"));
   });
 }
 async function kvInit() { try { DB.db = await idbOpen(); } catch (e) { console.warn("IndexedDB:", e); DB.ls = true; } }
+const KV_LS = NS + "kv:";                            // zapasowo (bez IndexedDB) - w localStorage (pełna wersja: prefiks fitrpg_kv: jak w 2.3.3)
 function kvGet(k) {
-  if (DB.ls) return Promise.resolve(localStorage.getItem("fitrpg_kv:" + k));
-  return new Promise((ok, err) => { const r = DB.db.transaction("kv").objectStore("kv").get(k); r.onsuccess = () => ok(r.result ?? null); r.onerror = () => err(r.error); });
+  if (DB.ls) return Promise.resolve(localStorage.getItem(KV_LS + k));
+  return new Promise((ok, err) => { const r = DB.db.transaction(DB_STORE).objectStore(DB_STORE).get(k); r.onsuccess = () => ok(r.result ?? null); r.onerror = () => err(r.error); });
 }
 function kvKeys(prefix) {
-  if (DB.ls) return Promise.resolve(Object.keys(localStorage).filter(x => x.startsWith("fitrpg_kv:" + prefix)).map(x => x.slice(10)));
-  return new Promise((ok, err) => { const r = DB.db.transaction("kv").objectStore("kv").getAllKeys(IDBKeyRange.bound(prefix, prefix + "￿")); r.onsuccess = () => ok(r.result); r.onerror = () => err(r.error); });
+  if (DB.ls) return Promise.resolve(Object.keys(localStorage).filter(x => x.startsWith(KV_LS + prefix)).map(x => x.slice(KV_LS.length)));
+  return new Promise((ok, err) => { const r = DB.db.transaction(DB_STORE).objectStore(DB_STORE).getAllKeys(IDBKeyRange.bound(prefix, prefix + "￿")); r.onsuccess = () => ok(r.result); r.onerror = () => err(r.error); });
 }
 function kvWrite(puts, dels = []) {                  // jedna transakcja: zapisuje się wszystko albo nic
   if (DB.ls) {
-    try { dels.forEach(k => localStorage.removeItem("fitrpg_kv:" + k)); Object.entries(puts).forEach(([k, v]) => localStorage.setItem("fitrpg_kv:" + k, v)); return Promise.resolve(); }
+    try { dels.forEach(k => localStorage.removeItem(KV_LS + k)); Object.entries(puts).forEach(([k, v]) => localStorage.setItem(KV_LS + k, v)); return Promise.resolve(); }
     catch (e) { return Promise.reject(e); }
   }
   return new Promise((ok, err) => {
-    const tx = DB.db.transaction("kv", "readwrite"), st = tx.objectStore("kv");
+    const tx = DB.db.transaction(DB_STORE, "readwrite"), st = tx.objectStore(DB_STORE);
     dels.forEach(k => st.delete(k));
     Object.entries(puts).forEach(([k, v]) => st.put(v, k));
     tx.oncomplete = () => ok(); tx.onerror = () => err(tx.error); tx.onabort = () => err(tx.error || new Error("przerwany zapis"));
@@ -99,7 +115,7 @@ function persist(json) {                             // wywoływane z Pythona po
   if (!cs.includes(d)) { puts[`kopia:${id}:${d}`] = json; cs.push(d); cs.sort(); while (cs.length > DAILY_COPIES) dels.push(`kopia:${id}:${cs.shift()}`); }
   P.last[id] = json;
   S.saving = kvWrite(puts, dels).then(() => { if (bc) bc.postMessage({ t: "dane", id }); })
-    .catch(e => { console.error(e); toast("Nie udało się zapisać danych w pamięci telefonu - pobierz kopię (Ustawienia → Kopie zapasowe).", 7000); });
+    .catch(e => { console.error(e); S.saveFailed = true; toast("Nie udało się zapisać danych w pamięci telefonu - pobierz kopię (Ustawienia → Kopie zapasowe).", 7000); });   // v3.0 Beta 1.1: kowal wycofuje wtedy ulepszenie
 }
 function saveReg() {
   return kvWrite({ profile: JSON.stringify({ v: 1, active: P.active, list: P.list }) }).then(() => { if (bc) bc.postMessage({ t: "profile" }); });
@@ -108,18 +124,26 @@ async function loadProfiles() {
   await kvInit();
   let reg = null;
   try { reg = JSON.parse((await kvGet("profile")) || "null"); } catch (e) { reg = null; }
-  if (!reg || !Array.isArray(reg.list) || !reg.list.length) reg = await migrateLegacy();
+  if (!reg || !Array.isArray(reg.list) || !reg.list.length) reg = await (FITRPG_BETA ? freshRegistry() : migrateLegacy());
   P.list = reg.list;
   P.active = reg.list.some(p => p.id === reg.active) ? reg.active : reg.list[0].id;
+  if (!FITRPG_BETA) await keepPre30();               // v3.0: kopia danych sprzed aktualizacji - zanim Python je zmieni
   for (const p of P.list) P.copies[p.id] = (await kvKeys(`kopia:${p.id}:`)).map(k => k.split(":")[2]).sort();
   const json = (await kvGet("dane:" + P.active)) || "";
   P.last[P.active] = json || null;
   S.pending = JSON.parse(localStorage.getItem(pk(KEY_PEND)) || "{}");
   return json;
 }
-/* Pierwsze uruchomienie v2.1: dane z v2.0 (localStorage) stają się pierwszym profilem. Najpierw zapis w nowym
-   miejscu (jedna transakcja), dopiero potem sprzątanie: stare kopie dzienne są usuwane (zwalniają miejsce), a same
-   dane zostają jako kopia bezpieczeństwa pod nazwą fitrpg_dane_przed_v2.1. */
+/* v3.0 Beta: pierwsze uruchomienie = pusty magazyn bety z jednym nowym profilem. Bez migracji z v2.0 (ta czytała
+   i sprzątała klucze stabilnej wersji). Dane z 2.3.3 trafiają do bety tylko świadomym importem kopii. */
+async function freshRegistry() {
+  const id = newId(), reg = { v: 1, active: id, list: [{ id, name: "Mój profil", links: [], created: today() }] };
+  await kvWrite({ profile: JSON.stringify(reg) });
+  return reg;
+}
+/* v3.0 (pełna wersja) - jak w 2.3.3: pierwsze uruchomienie bez spisu profili. Dane z v2.0 (localStorage) stają się
+   pierwszym profilem; najpierw zapis w nowym miejscu (jedna transakcja), dopiero potem sprzątanie: stare kopie
+   dzienne są usuwane, a same dane zostają jako kopia bezpieczeństwa pod nazwą fitrpg_dane_przed_v2.1. */
 async function migrateLegacy() {
   const id = newId(), puts = {}, legacy = localStorage.getItem(KEY) || "";
   if (legacy) puts["dane:" + id] = legacy;
@@ -137,6 +161,28 @@ async function migrateLegacy() {
   }
   return reg;
 }
+/* v3.0: przy PIERWSZYM uruchomieniu pełnej wersji - kopia danych każdego profilu z chwili aktualizacji (dane z 2.3.3,
+   jeszcze bez warstwy RPG), zanim aplikacja cokolwiek w nich zmieni. Zostaje na stałe ("przed30:<id>" - kopie dzienne
+   znikają po 5 dniach); Ustawienia → Kopie zapasowe → „Kopia sprzed 3.0” zapisuje ją w pliku, który wczyta i 3.0,
+   i 2.3.3. Znacznik "przed30" = {at, app, ids}: kopia powstaje tylko raz (także gdy zapis się nie udał - wtedy bez
+   kopii, żeby późniejsze dane, już z 3.0, nie udawały danych sprzed aktualizacji). */
+async function keepPre30() {
+  let info = null;
+  try { info = JSON.parse((await kvGet("przed30")) || "null"); } catch (e) { info = null; }
+  if (!info) {
+    const puts = {}, ids = [];
+    for (const p of P.list) { const t = await kvGet("dane:" + p.id); if (t) { puts["przed30:" + p.id] = t; ids.push(p.id); } }
+    info = { at: nowIso(), app: APP_VERSION, ids };
+    puts.przed30 = JSON.stringify(info);
+    try { await kvWrite(puts); }
+    catch (e) {
+      console.warn("kopia sprzed 3.0:", e);
+      info = { at: info.at, app: APP_VERSION, ids: [], err: String(e && e.message || e) };
+      try { await kvWrite({ przed30: JSON.stringify(info) }); } catch (e2) { /* spróbuje przy następnym starcie */ }
+    }
+  }
+  P.pre30 = new Set(Array.isArray(info.ids) ? info.ids : []);
+}
 async function switchProfile(id) {
   if (!P.list.some(p => p.id === id)) return;
   notesFlush();                                     // notatnik zapisuje się jeszcze w dotychczasowym profilu
@@ -149,6 +195,10 @@ async function switchProfile(id) {
     S.pending = JSON.parse(localStorage.getItem(pk(KEY_PEND)) || "{}");
     Object.assign(S, { link: null, ex: null, dg: null, calSel: "", calMonth: "", bodySel: null });
     call("switch", json);
+    refreshHeader(); updateNavRun();
+    const h = call("header");                      // informacja o wpisach wymagających weryfikacji (Beta 1.12/1.13)
+    if (h.unrel) setTimeout(() => infoSheet("Profil zawiera wpisy wymagające weryfikacji", `Profil „${h.name}” ma wpisy wymagające weryfikacji (${h.unrel_n}, dni: ${h.unrel_days}) - wartości znacznie poza wzorcem referencyjnym albo dungeony przechodzone szybciej, niż da się wykonać ich etapy.\n\nCzerwone dni i wpisy znajdziesz w Historii. Oznaczenie zniknie po cofnięciu tych wpisów.\n\n${NOTE_REL}`), 300);
+    return;
   }
   refreshHeader(); updateNavRun();
 }
@@ -163,9 +213,9 @@ async function createProfile(name, dataJson = null, links = [], known = null) {
 }
 async function deleteProfile(id) {
   if (id === P.active) return;
-  const keys = [...(await kvKeys(`kopia:${id}:`)), "dane:" + id, "poprz:" + id, "znane:" + id];
+  const keys = [...(await kvKeys(`kopia:${id}:`)), "dane:" + id, "poprz:" + id, "znane:" + id, "przed30:" + id];
   P.list = P.list.filter(p => p.id !== id);
-  delete P.copies[id]; delete P.last[id];
+  delete P.copies[id]; delete P.last[id]; P.pre30.delete(id);
   await kvWrite({}, keys);
   await saveReg();
   PROFILE_KEYS.forEach(k => localStorage.removeItem(k + ":" + id));
@@ -180,7 +230,7 @@ function addLink(p, uid) {
 /* Start (v2.1.1): silnik Pythona (Pyodide, ok. 10 MB) pobiera się tylko za pierwszym razem - potem jest w pamięci
    telefonu, ale przy każdym otwarciu aplikacji musi się uruchomić (kilka sekund, zależnie od telefonu). Pliki gry
    i dane wczytują się w tym czasie równolegle. */
-const KEY_ENGINE = "fitrpg_silnik_gotowy";
+const KEY_ENGINE = NS + "silnik_gotowy";
 async function engineCached() {
   if (!localStorage.getItem(KEY_ENGINE)) return false;
   try { return !("caches" in window) || !!(await caches.match(PYODIDE + "pyodide.asm.wasm")); } catch (e) { return true; }
@@ -250,7 +300,7 @@ async function boot() {
     ["#top", "#main", "#nav"].forEach(s => ($(s).hidden = false));
     refreshHeader();
     updateNavRun();
-    if (r.configured && getRun()) { S.tab = "dungeons"; toast("Trwa dungeon - możesz go dokończyć.", 4000); }
+    if (r.configured && getRun()) { S.tab = "rpg"; S.rsub = "dungeons"; toast("Trwa dungeon - możesz go dokończyć.", 4000); }
     const after = await handleLinkHash();
     render();
     if (after) after();
@@ -286,11 +336,21 @@ function refreshHeader() {
   if (S.lastTotal != null && h.total > S.lastTotal && S.lastProfile === P.active)   // v2.3: przybyło XP - błysk paska i pierścienia
     ["#hbar", "#ring"].forEach(s => { const el = s === "#hbar" ? $(s).parentElement : $(s); el.classList.remove("gain"); void el.offsetWidth; el.classList.add("gain"); });
   S.lastTotal = h.total; S.lastProfile = P.active;
+  // profil z wpisami wymagającymi weryfikacji - numer poziomu mocno czerwony (ukryta ocena, z historii)
+  $("#ring").classList.toggle("unrel", !!h.unrel);
+  $("#ring").title = h.unrel ? `Wpisy wymagające weryfikacji: ${h.unrel_n} (dni: ${h.unrel_days}) - zobacz czerwone dni w Historii` : "";
   const me = activeProfile();                       // spis profili: nazwa i podsumowanie aktywnego profilu
-  if (me && (me.name !== h.name || me.n !== h.entries || me.xp !== h.total || me.last !== h.last)) {
-    Object.assign(me, { name: h.name, n: h.entries, xp: h.total, last: h.last });
+  if (me && (me.name !== h.name || me.n !== h.entries || me.xp !== h.total || me.last !== h.last || !!me.unrel !== !!h.unrel)) {
+    Object.assign(me, { name: h.name, n: h.entries, xp: h.total, last: h.last, unrel: !!h.unrel });
     saveReg();
   }
+}
+/* v3.0 Beta 1.12: identyfikator tego telefonu (pomiar czasu dungeonów - nakładanie się przejść ocenia się tylko
+   w obrębie jednego urządzenia; ten sam profil na dwóch telefonach to nie oszustwo) */
+function devId() {
+  let v = localStorage.getItem(NS + "devid");
+  if (!v) { v = newId(); localStorage.setItem(NS + "devid", v); }
+  return v;
 }
 
 /* ---------------- przycisk „wstecz” telefonu (v2.1.1) ----------------
@@ -303,7 +363,10 @@ function navArm() { if (!NAV.armed) { NAV.armed = true; history.pushState({ fitr
 function goBack() {
   if (!$("#modal").hidden) { closeSheet(); return true; }
   if (S.tab === "train" && S.ex) { S.ex = null; render(); return true; }
-  if (S.tab === "dungeons" && S.dg && !getRun()) { S.dg = null; render(); return true; }
+  if (S.tab === "rpg" && S.rsub === "dungeons" && S.cdgEdit && !getRun()) { cdgEdClose(); return true; }   // Beta 1.13
+  if (S.tab === "rpg" && S.rsub === "dungeons" && S.cdg && !getRun()) { S.cdg = null; render(); return true; }
+  if (S.tab === "rpg" && S.rsub === "dungeons" && S.dg && !getRun()) { S.dg = null; render(); return true; }
+  if (S.tab === "rpg" && S.rsub && S.rsub !== "char" && !getRun()) { S.rsub = "char"; render(); window.scrollTo(0, 0); return true; }
   if (S.tab === "more" && S.sub) { S.sub = SUB_PARENT[S.sub] || null; render(); window.scrollTo(0, 0); return true; }
   if (S.tab !== "train") { S.tab = "train"; S.sub = null; S.ex = null; S.dg = null; render(); window.scrollTo(0, 0); return true; }
   return false;
@@ -332,7 +395,13 @@ function openSub(sub) { S.tab = "more"; S.sub = sub; S.ex = null; S.dg = null; r
 document.addEventListener("click", e => {
   if (e.target.closest("#hset")) return openSub("settings");                        // v2.3: Ustawienia w prawym górnym rogu
   const nb = e.target.closest("#nav button");
-  if (nb) { S.tab = nb.dataset.tab; S.sub = null; if (S.tab !== "train") S.ex = null; if (S.tab !== "dungeons") S.dg = null; render(); window.scrollTo(0, 0); return; }
+  if (nb) {
+    const again = nb.dataset.tab === S.tab;
+    S.tab = nb.dataset.tab; S.sub = null; if (S.tab !== "train") S.ex = null;
+    if (S.tab !== "rpg") S.dg = null;
+    if (S.tab === "rpg") S.rsub = getRun() ? "dungeons" : (again ? "char" : (S.rsub || "char"));   // v3.0: Dungeony są w RPG
+    render(); window.scrollTo(0, 0); return;
+  }
   if (e.target.closest("#top")) { S.tab = "more"; S.sub = "hero"; render(); window.scrollTo(0, 0); }
 });
 function render() {
@@ -340,9 +409,32 @@ function render() {
   clearInterval(S.timer);
   main().onclick = null;
   document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === S.tab));
-  ({ train: renderTrain, quests: renderQuests, dungeons: renderDungeons, history: renderHistory, more: renderMore })[S.tab]();
-  const view = [S.tab, S.sub, S.ex, S.dg, S.tab === "history" ? S.hview : ""].join("/");   // v2.3: łagodne wejście nowego ekranu
-  if (view !== S.view) { S.view = view; const m = main(); m.classList.remove("enter"); void m.offsetWidth; m.classList.add("enter"); }
+  ({ train: renderTrain, quests: renderQuests, rpg: renderRPG, history: renderHistory, more: renderMore })[S.tab]();
+  const view = [S.tab, S.sub, S.ex, S.dg, S.tab === "history" ? S.hview : "", S.tab === "rpg" ? S.rsub : ""].join("/");   // v2.3: łagodne wejście nowego ekranu
+  /* v3.0 Beta 1.7: klasa animacji wejścia jest JEDNORAZOWA - zdejmowana po zakończeniu animacji (najpóźniej po 450 ms).
+     Wcześniej zostawała na <main> na stałe, więc każde przerysowanie tej samej strony (filtr, założenie przedmiotu,
+     zakup) odtwarzało animację wejścia - ekran „przeładowywał się”. */
+  if (view !== S.view) {
+    S.view = view;
+    const m = main();
+    clearTimeout(S.enterT);
+    m.classList.remove("enter"); void m.offsetWidth; m.classList.add("enter");
+    S.enterT = setTimeout(() => m.classList.remove("enter"), 450);
+  }
+  dgWarm();
+}
+/* v3.0 Beta 1.8: szacunki XP dungeonów liczone zawczasu w wolnych chwilach (po jednym dungeonie, gdy przeglądarka
+   nic nie robi) - po zapisie treningu wejście w Dungeony nie liczy już 102 szacunków naraz. */
+function dgWarm() {
+  if (dgWarm.on || !window.W || !W.dungeons_warm) return;
+  dgWarm.on = true;
+  const idle = window.requestIdleCallback || (f => setTimeout(() => f({ timeRemaining: () => 8 }), 300));
+  const step = dl => {
+    let left = 1;
+    try { while (left && dl.timeRemaining() > 6) left = JSON.parse(W.dungeons_warm(1)).left; } catch (e) { left = 0; }
+    if (left) idle(step, { timeout: 4000 }); else dgWarm.on = false;
+  };
+  idle(step, { timeout: 4000 });
 }
 
 /* ---------------- TRENING: lista ---------------- */
@@ -522,18 +614,38 @@ function rewardKinds(lines) {
   });
   return r;
 }
-function reward({ xp, lines, up, head }) {
+function reward({ xp, lines, up, head, loot, sub, again }) {
   const k = rewardKinds(lines);
   const snd = k.tier >= 0 ? "badge" + k.tier : up ? "level" : k.rec ? "record" : k.quest ? "quest" : "save";
-  FX.play(snd);                                       // v2.3: dźwięk przed rysowaniem okna (bez opóźnienia)
-  FX.vibrate(k.tier >= 0 || up ? [60, 50, 140] : k.rec ? [40, 40, 90] : 30);
+  if (!again) {                                       // ponowne otwarcie (Beta 1.8) - bez dźwięków i wibracji
+    FX.play(snd);                                     // v2.3: dźwięk przed rysowaniem okna (bez opóźnienia)
+    FX.vibrate(k.tier >= 0 || up ? [60, 50, 140] : k.rec ? [40, 40, 90] : 30);
+  }
   sheet(`<div class="muted" style="text-align:center">${esc(head || "Ćwiczenie zapisane!")}</div>
+    ${sub ? `<div class="muted small" style="text-align:center">${esc(sub)}</div>` : ""}
     <div class="big" id="rxp">+${xp} XP</div>
     ${up ? `<div class="lvlup" style="color:${up.color}">▲ ${esc(up.text)}<div class="small">Ranga: ${esc(up.title)}</div></div>` : ""}
     ${lines.map(([t, c], i) => `<div class="xpline rline${k.tiers[i] >= 0 ? " bline " + pl(k.tiers[i]) : ""}" style="color:${c};--i:${Math.min(i, 12)}">${t.startsWith("✔ ") ? ic("check", 15) + " " + esc(t.slice(2)) : esc(t)}</div>`).join("")}
-    <div class="btns"><button class="primary" id="ok">Super!</button></div>`, s => ($("#ok", s).onclick = closeSheet));
+    ${loot && typeof lootHtml === "function" ? lootHtml(loot) : ""}
+    <div class="btns"><button class="primary" id="ok">Super!</button></div>`, s => {
+    $("#ok", s).onclick = closeSheet;
+    if (loot && typeof lootBind === "function") lootBind(s, loot);
+  });
+  if (again) return;
+  if (loot) {                                         // v3.0 Beta 1.8: jeden dźwięk monet i jeden łupu, bez serii
+    if (loot.coins) setTimeout(() => FX.play("coin"), 450);
+    if (loot.items.length || loot.eggs.length || loot.special.length) setTimeout(() => FX.play("loot"), 800);
+  }
   FX.countUp($("#rxp"), xp);
   if (up && snd !== "level") setTimeout(() => FX.play("level"), 1000);
+  if (lines.some(([t]) => t.startsWith("RPG:"))) setTimeout(() => FX.play("coin"), 450);          // v3.0: monety
+  if (lines.some(([t]) => /^(Łup|Jajko|Skarb|Uranit)/.test(t))) setTimeout(() => FX.play("loot"), 800);   // v3.0: łup
+  const petUp = lines.findIndex(([t]) => t.startsWith("▲ Pet "));                 // v3.0 Beta 1.4: awans peta
+  if (petUp >= 0) setTimeout(() => {
+    FX.play("petLevel");
+    const el = document.querySelectorAll("#sheet .rline")[petUp];
+    if (el) { el.classList.add("petup"); const rc = el.getBoundingClientRect(); FX.burst("pet", { x: rc.left + 40, y: rc.top + rc.height / 2 }); }
+  }, 1250);
   setTimeout(() => {                                  // cząsteczki z miejsca „+XP” (po wysunięciu okna)
     const b = $("#rxp"); if (!b) return;
     const rc = b.getBoundingClientRect(), o = { x: rc.left + rc.width / 2, y: rc.top + rc.height / 2 };
@@ -571,8 +683,9 @@ const HIST_LINES = 5;
 function histItem(x) {
   const ls = x.lines || [], more = ls.length > HIST_LINES ? ls.length - (HIST_LINES - 1) : 0;
   const shown = more ? ls.slice(0, HIST_LINES - 1) : ls;
-  return `<div class="item tap hitem" data-i="${x.i}"><span class="muted small" style="flex:none;width:38px">${x.time || ""}</span>
-    <div class="nm"><b>${x.dungeon ? ic("swords", 15) + " " : ""}${esc(x.name)}</b>
+  const sus = x.sus && x.sus.length;                // wpis wymagający weryfikacji - czerwony (Beta 1.13: nazewnictwo B5)
+  return `<div class="item tap hitem${sus ? " sus" : ""}" data-i="${x.i}"><span class="muted small" style="flex:none;width:38px">${x.time || ""}</span>
+    <div class="nm"><b>${x.dungeon ? ic("swords", 15) + " " : ""}${esc(x.name)}</b>${sus ? `<span class="small susTag">${x.st === "invalid" ? "wpis niemożliwy" : "do weryfikacji"}</span>` : x.st === "unverified" ? `<span class="small unvTag">czas niezweryfikowany</span>` : ""}
     ${shown.length ? `<div class="sets-lines">${shown.map(l => `<span>${esc(l)}</span>`).join("")}${more ? `<span class="muted">+ jeszcze ${more} (dotknij)</span>` : ""}</div>` : ""}
     ${x.recs.length ? `<span class="small gold">${ic("star", 13)} ${esc(x.recs.join(", "))}</span>` : ""}</div>
     <div style="flex:none;text-align:right"><b class="green">+${x.xp + x.bonus}</b>${x.bonus ? `<div class="muted small">bonus ${x.bonus}</div>` : ""}${x.nsets > 1 ? `<div class="muted small">${x.nsets} serii</div>` : ""}</div></div>`;
@@ -580,21 +693,26 @@ function histItem(x) {
 function entrySheet(i, after) {
   const e = call("entry", i);
   if (!e.ok) return infoSheet("Wpis", e.error);
-  sheet(`<h2>${e.dungeon ? ic("swords", 20) : ""}${esc(e.name)}</h2><div class="muted small">${esc(e.date)}${e.time ? ", godz. " + esc(e.time) : ""}</div>
+  sheet(`<h2${e.sus && e.sus.length ? ' class="neg"' : ""}>${e.dungeon ? ic("swords", 20) : ""}${esc(e.name)}</h2><div class="muted small">${esc(e.date)}${e.time ? ", godz. " + esc(e.time) : ""}</div>
+    ${e.sus && e.sus.length ? `<div class="susbox small"><b>${e.st === "invalid" ? "Wpis technicznie niemożliwy (invalid)" : "Wpis wymaga weryfikacji (review)"}</b>${e.sus.map(s => `<div>• ${esc(s)}</div>`).join("")}<div class="muted">Oznaczenie (czerwony dzień i czerwony numer poziomu) zniknie po cofnięciu tych wpisów. Jeśli to pomyłka we wpisie - cofnij go i wpisz ponownie. XP wpisu się nie zmienia.</div><div class="muted">${NOTE_REL}</div></div>` : ""}
+    ${e.unv && e.unv.length ? `<div class="small softbox">${ic("info", 14)}${esc(e.unv.join(", "))} - premia ukończenia dungeonu i rzadki łup były wstrzymane, XP etapów zostaje. To nie jest zarzut.</div>` : ""}
+    ${e.soft && e.soft.length ? `<div class="small softbox">${ic("info", 14)}Sprawdź, czy nie ma tu pomyłki: ${esc(e.soft.join(", "))}. To tylko podpowiedź (info) - nie oznacza wpisu na czerwono.</div>` : ""}
     ${e.sets.length ? `<div class="list sets" style="margin-top:10px">${e.sets.map((s, k) => `<div class="item"><span class="muted" style="flex:none;width:26px">${k + 1}.</span><div class="nm">${esc(s)}</div></div>`).join("")}</div>` : ""}
     ${e.summary.map(s => `<div class="small" style="margin-top:6px">${esc(s)}</div>`).join("")}
     <div class="card" style="margin-top:10px"><div class="row"><b class="grow">XP z tego wpisu</b><b class="green" style="flex:none">+${e.xp}</b></div>
       ${e.xp_rows.map(([l, v]) => `<div class="row small"><span class="grow muted">${esc(l)}</span><span style="flex:none">+${v}</span></div>`).join("")}</div>
     ${e.recs.length ? `<div class="small gold">${ic("star", 14)} Rekordy: ${esc(e.recs.join(", "))}</div>` : ""}
-    <div class="btns">${e.quest ? "" : `<button class="danger" id="eundo">Cofnij ten wpis…</button>`}<button id="ex">Zamknij</button></div>`, s => {
+    ${e.rpg && e.rpg.length ? `<details class="rpgrw"><summary>${ic("rpg", 15)}Nagrody RPG</summary>${e.rpg.map(([t, c]) => `<div class="small" style="color:${c}">${esc(t)}</div>`).join("")}</details>` : ""}
+    ${e.lock ? `<div class="small lockwhy">${ic("lock", 14)}${esc(e.lock)} Założenie przedmiotu nie blokuje cofania - blokuje je sprzedaż, zużycie albo wydanie nagrody.</div>` : ""}
+    <div class="btns">${e.quest ? "" : `<button class="danger" id="eundo" ${e.lock ? "disabled" : ""}>Cofnij ten wpis…</button>`}<button id="ex">Zamknij</button></div>`, s => {
     $("#ex", s).onclick = closeSheet;
-    if ($("#eundo", s)) $("#eundo", s).onclick = () => askUndo(i, after);
+    if ($("#eundo", s) && !e.lock) $("#eundo", s).onclick = () => askUndo(i, after);
   });
 }
 function askUndo(i, after) {
   if (getRun()) return toast("Trwa dungeon - cofanie wpisów jest dostępne po jego zakończeniu.", 4000);
   const p = call("undo_preview", i);
-  if (!p.ok) return infoSheet("Wpis", p.error);
+  if (!p.ok) return infoSheet(p.locked ? "Nie można cofnąć" : "Wpis", p.error);
   confirmSheet(p.title, p.text, "Cofnij wpis", () => { const r = call("undo", i); if (r.ok) { toast("Wpis cofnięty."); refreshHeader(); after(); } });
 }
 function renderHistory() {
@@ -612,7 +730,7 @@ function renderHistList(seg) {
   const days = [];
   h.items.forEach(x => { if (!days.length || days[days.length - 1].date !== x.date) days.push({ date: x.date, items: [], xp: 0 }); const d = days[days.length - 1]; d.items.push(x); d.xp += x.xp + x.bonus; });
   main().innerHTML = seg + `<div class="muted small" style="padding:0 4px 4px">Wpisów: ${h.total}. Dotknij wpisu, aby zobaczyć wszystkie serie (tam też cofniesz wpis).</div>` +
-    days.map(d => `<div class="dayhead"><span>${d.date}</span><span class="green">+${d.xp} XP</span></div><div class="list">` + d.items.map(histItem).join("") + `</div>`).join("");
+    days.map(d => `<div class="dayhead${d.items.some(x => x.sus && x.sus.length) ? " sus" : ""}"><span>${d.date}</span><span class="green">+${d.xp} XP</span></div><div class="list">` + d.items.map(histItem).join("") + `</div>`).join("");
   main().onclick = e => { const it = e.target.closest("[data-i]"); if (it) entrySheet(+it.dataset.i, renderHistory); };
 }
 const CAL_KIND_FG = { train: "var(--green)", light: "#8fd3b0", rest: "#86adff", off: "var(--muted)", future: "var(--muted)" };
@@ -623,7 +741,7 @@ function renderCalendar(seg) {
   const cells = [];
   c.days.forEach((d, k) => {
     const icons = (d.rec ? ic("star", 10) : "") + (d.dg ? ic("swords", 10) : "");
-    cells.push(`<button class="cday k-${d.kind}${d.kind === "train" ? " l" + d.lvl : ""}${d.inm ? "" : " out"}${d.today ? " now" : ""}${d.d === S.calSel ? " sel" : ""}" data-day="${d.d}">
+    cells.push(`<button class="cday k-${d.kind}${d.kind === "train" ? " l" + d.lvl : ""}${d.inm ? "" : " out"}${d.today ? " now" : ""}${d.d === S.calSel ? " sel" : ""}${d.sus ? " sus" : ""}" data-day="${d.d}">
       <b>${d.day}</b>${icons ? `<i>${icons}</i>` : ""}${d.xp > 0 ? `<small>+${d.xp}</small>` : d.kind === "rest" ? `<small class="rg">reg.</small>` : ""}</button>`);
     if (k % 7 === 6) { const n = c.weeks[(k - 6) / 7]; cells.push(`<div class="cweek ${n >= 3 ? "gold" : n ? "" : "muted"}"><b>${n}/7</b><small>tren.</small></div>`); }
   });
@@ -633,7 +751,7 @@ function renderCalendar(seg) {
     <div class="cal">${["Pn", "Wt", "Śr", "Cz", "Pt", "So", "Nd"].map((w, i) => `<span class="${i > 4 ? "we" : ""}">${w}</span>`).join("")}<span>Tydz.</span>${cells.join("")}</div>
     <div class="legend small"><span><i class="k-train l0"></i><i class="k-train l1"></i><i class="k-train l2"></i><i class="k-train l3"></i> trening (jaśniej = więcej XP)</span>
       <span><i class="k-light"></i> lekka aktywność</span><span><i class="k-rest"></i> regeneracja</span><span><i class="k-off"></i> przerwa</span>
-      <span class="gold">${ic("star", 13)} rekord · ${ic("swords", 13)} dungeon · złota ramka = dziś</span></div></div>
+      <span class="gold">${ic("star", 13)} rekord · ${ic("swords", 13)} dungeon · złota ramka = dziś</span>${c.days.some(x => x.sus) ? `<span class="neg"><i class="sus"></i> czerwony dzień = wpisy do weryfikacji</span>` : ""}</div></div>
     <div id="cday"></div>`;
   showCalDay();
   main().onclick = e => {
@@ -647,18 +765,37 @@ function renderCalendar(seg) {
 }
 function showCalDay() {
   const d = call("calendar_day", S.calSel);
-  $("#cday").innerHTML = `<div class="card"><h2>${esc(d.title)}</h2>
+  $("#cday").innerHTML = `<div class="card${d.sus && d.sus.length ? " susday" : ""}"><h2>${esc(d.title)}</h2>
     <div style="color:${CAL_KIND_FG[d.kind]};font-weight:700">${esc(d.kind_text)}</div>
-    <pre class="txt muted small" style="margin-top:4px">${esc(d.text)}</pre></div>` +
+    <pre class="txt muted small" style="margin-top:4px">${esc(d.text)}</pre>
+    ${d.sus && d.sus.length ? `<div class="susbox small"><b>Dzień z wpisami wymagającymi weryfikacji</b>${d.sus.map(s => `<div>• ${esc(s)}</div>`).join("")}<div class="muted">Czerwone wpisy poniżej - oznaczenie zniknie po ich cofnięciu. ${NOTE_REL}</div></div>` : ""}</div>` +
     (d.items.length ? `<div class="list">${d.items.map(histItem).join("")}</div><div class="muted small" style="padding:6px 4px">Dotknij wpisu, aby zobaczyć wszystkie serie albo go cofnąć.</div>` : "") +
     (d.recs.length ? `<div class="card gold small" style="margin-top:10px"><b>${ic("star", 14)} Rekordy tego dnia:</b>${d.recs.map(r => `<div>${esc(r)}</div>`).join("")}</div>` : "");
 }
 
 /* ---------------- DUNGEONY ---------------- */
+const NOTE_REL = "Kontrola wykrywa anomalie w danych i nie potwierdza samodzielnie, czy trening został wykonany. Nietypowy wynik nie jest automatycznie dowodem oszustwa.";   // Beta 1.13 (B5)
 function getRun() { try { return JSON.parse(localStorage.getItem(pk(KEY_RUN)) || "null"); } catch (e) { return null; } }
 function setRun(o) { if (o) localStorage.setItem(pk(KEY_RUN), JSON.stringify(o)); else localStorage.removeItem(pk(KEY_RUN)); updateNavRun(); }
 function updateNavRun() { const i = $("#ndg"); if (i) i.innerHTML = getRun() ? ic("stopwatch", 13) : ""; }
-function renderDungeons() { const R = getRun(); if (R) return renderRun(R); S.dg ? renderDgPreview() : renderDgList(); }
+/* Beta 1.13: stan wyprawy trzyma profil (Python) - widok w localStorage tylko go pokazuje. Po odświeżeniu, na innym
+   ekranie albo gdy wyprawę zamknięto gdzie indziej, widok jest uzgadniany z profilem. */
+function runFromServer(a) { return a && a.run ? { run: a.run, xps: a.xps || [], kg: {}, stages: a.stages, name: a.name, color: a.color, tier: a.tier, cdg: a.custom } : null; }
+function syncRun() {
+  const a = call("dungeon_active"), R = getRun();
+  if (!a.run) { if (R) setRun(null); return null; }
+  if (!R || !R.run || R.run.rid !== a.run.rid) { const n = runFromServer(a); setRun(n); return n; }
+  R.run = a.run; R.xps = a.xps || R.xps; return R;
+}
+let dgLock = null;
+async function keepAwake(on) {                       /* Beta 1.13: ekran nie gaśnie w trakcie dungeonu (czas mierzy aplikacja) */
+  try {
+    if (on && !dgLock && document.visibilityState === "visible") { dgLock = await wakeLock(); if (dgLock) dgLock.addEventListener("release", () => { dgLock = null; }); }
+    if (!on && dgLock) { const w = dgLock; dgLock = null; await w.release(); }
+  } catch (e) { dgLock = null; }
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && getRun()) keepAwake(true); });
+function renderDungeons() { const R = syncRun(); if (R) return renderRun(R); keepAwake(false); S.dg ? renderDgPreview() : renderDgList(); }
 const DG_KEYS = (ci) => ({ "Kategoria": x => [ci(x), x.base, x.tier], "Trudność ↑": x => [x.tier, ci(x), x.base], "Trudność ↓": x => [-x.tier, ci(x), x.base],
   "Maks. XP ↓": x => [-x.est], "Rekord czasu": x => [x.rect ?? 1e12, x.name], "Nazwa": x => [x.name] });
 function renderDgList() {
@@ -693,6 +830,7 @@ function renderDgList() {
 }
 function renderDgPreview() {
   const p = call("dungeon", S.dg);
+  if (!p.ok) { S.dg = null; return renderDgList(); }
   main().innerHTML = `<button class="ghost back" id="dback">‹ Dungeony</button>
   <div class="card"><div class="row"><h2 class="grow"><span class="${pl(p.tier)}" style="color:${p.color}">${esc(p.name)}</span></h2>
     <button class="ghost icbtn" id="dstar" aria-label="Ulubione">${ic(p.fav ? "fav" : "fav0", 26)}</button></div>
@@ -706,9 +844,12 @@ function renderDgPreview() {
   $("#dgo").onclick = () => {
     if (p.used) return;
     confirmSheet("Wejść do dungeonu?", `${p.name}\n\nPodejście liczy się od startu (1 dziennie). Czas będzie mierzony. Zaczynamy?`, "Wchodzę!", () => {
-      const r = call("dungeon_start", p.id);
-      if (!r.ok) return toast(r.error, 4000);
-      setRun({ run: r.run, xps: [], kg: {}, stages: p.stages, name: p.name, color: p.color, tier: p.tier });
+      const r = call("dungeon_start", p.id, devId());
+      if (!r.ok) {
+        if (r.active) { setRun(runFromServer(r.active)); S.dg = null; render(); window.scrollTo(0, 0); }
+        return toast(r.error, 5000);
+      }
+      setRun(runFromServer(r));
       refreshHeader(); render(); window.scrollTo(0, 0);
     }, false);
   };
@@ -727,20 +868,25 @@ function renderRun(R) {
           ${s.needs.includes("t") ? `<div><label for="dt">Czas (m:ss)${s.req_t ? " *" : " – opcj."}</label><input id="dt" inputmode="text" placeholder="np. 25:30"></div>` : ""}</div>` : ""}
         <button class="primary" id="dstage" style="margin-top:8px">${ic("tick", 16)}Zrobione</button></div></div>`;
     }).join("")}</div>
-    ${run.done >= n ? `<button class="primary wide" id="dfin" style="margin-top:10px">ZAKOŃCZ – ODBIERZ PREMIĘ</button>` : ""}
+    ${run.done >= n ? `<button class="primary wide" id="dfin" style="margin-top:10px">ZAKOŃCZ – ODBIERZ PREMIĘ</button><div class="muted small" style="padding:4px">Dotknij po wykonaniu ostatniego etapu - czas przejścia liczy się do tej chwili.</div>` : ""}
     <button class="danger wide" id="dgive" style="margin-top:10px">Poddaj się</button>
-    <div class="muted small" style="padding:8px 4px">Możesz przełączać zakładki, a nawet zamknąć aplikację - stoper liczy od startu, a dungeon poczeka na dokończenie.</div>`;
+    <div class="muted small" style="padding:8px 4px">Zaznaczaj etapy na bieżąco - czas mierzy aplikacja (ekran nie gaśnie w trakcie dungeonu). Możesz przełączać zakładki, a nawet zamknąć aplikację - wyprawa poczeka w profilu, ale czasu po zamknięciu nie da się potwierdzić.</div>`;
+  keepAwake(true);
   every(500, () => { const sw = $("#sw"); if (sw) sw.textContent = fmtTime(Date.now() / 1000 - run.start); });
   main().onclick = e => { const it = e.target.closest("[data-sx]"); if (it) exInfoSheet(+it.dataset.sx); };
   if ($("#dkg")) $("#dkg").oninput = e => { R.kg = R.kg || {}; R.kg[run.done] = e.target.value; setRun(R); };
   if ($("#dstage")) $("#dstage").onclick = () => {
+    if (Date.now() - (renderRun.lastStage || 0) < 1200) return;   // Beta 1.13: podwójne dotknięcie nie zalicza kolejnego etapu
     const vals = {};
     if ($("#dkg")) vals.kg = $("#dkg").value;
     if ($("#dt")) vals.t = $("#dt").value;
-    const r = call("dungeon_stage", JSON.stringify(run), run.done, JSON.stringify(vals));
-    if (!r.ok) return toast(r.error, 4000);
+    const r = call("dungeon_stage", JSON.stringify({ rid: run.rid }), run.done, JSON.stringify(vals));
+    if (!r.ok) { if (r.gone) { syncRun(); render(); } return toast(r.error, 4000); }
+    renderRun.lastStage = Date.now();
     R.run = r.run; R.xps.push(r.xp); setRun(R); refreshHeader();
-    if (r.last) finishRun(true); else { toast(`Etap ukończony: +${r.xp} XP`); FX.play("stage"); FX.vibrate(25); render(); }
+    // Beta 1.13: ostatni etap też jest kontrolowany - wyprawa nie kończy się sama (można go zaznaczyć na zapas i zakończyć po wykonaniu)
+    toast(r.last ? `Ostatni etap zapisany: +${r.xp} XP - dotknij „Zakończ”, gdy go wykonasz.` : `Etap ukończony: +${r.xp} XP`, r.last ? 4500 : 2500);
+    FX.play("stage"); FX.vibrate(25); render();
   };
   if ($("#dfin")) $("#dfin").onclick = () => finishRun(true);
   $("#dgive").onclick = () => {
@@ -761,24 +907,37 @@ function exInfoSheet(id) {
 }
 function finishRun(cleared) {
   const R = getRun(); if (!R) return;
-  const r = call("dungeon_finish", JSON.stringify(R.run), cleared);
-  setRun(null); S.dg = R.run.dg; refreshHeader();
-  if (S.tab === "dungeons") render();
+  const r = call("dungeon_finish", JSON.stringify({ rid: R.run.rid }), cleared);
+  if (!r.ok) { toast(r.error, 5000); if (!syncRun()) { keepAwake(false); refreshHeader(); } if (S.tab === "rpg") render(); return; }
+  setRun(null); refreshHeader(); keepAwake(false);
+  if (R.cdg) { S.dg = null; S.cdg = typeof R.cdg === "string" ? R.cdg : String(R.run.dg || "").replace(/^cu:/, ""); } else S.dg = R.run.dg;   // własny dungeon - jego podgląd
+  if (S.tab === "rpg") render();
   if (r.empty) infoSheet("Dungeon", "Brak ukończonych etapów - brak XP.");
-  else reward({ xp: r.xp, lines: r.lines, up: r.level_up, head: r.head });
+  else {
+    /* v3.0 Beta 1.8: ekran nagród z zapisanego już wyniku - zapamiętany w pamięci, żeby dało się go otworzyć ponownie
+       (Dungeony → „Ostatnie nagrody”) bez żadnego ponownego losowania i wypłaty */
+    const data = { xp: r.xp, lines: r.lines, up: r.level_up, head: r.head, loot: r.loot, sub: `${r.tname} · czas ${r.time}${r.bonus ? ` · premia za dungeon +${r.bonus} XP` : ""}` };
+    if (r.loot && typeof RPG !== "undefined") RPG.lastReward = data;
+    reward(data);
+  }
 }
 
 /* ---------------- WERSJA BETA: informacja przy nowych funkcjach (stała zasada od v2.2) ----------------
    W wersji z „Beta” w nazwie nowa funkcja przy pierwszym wejściu mówi, że jest eksperymentalna. W pełnej wersji
-   (bez „Beta”) okienko nie pojawia się wcale - bez zmian w kodzie. */
+   (bez „Beta”) okienko nie pojawia się wcale - bez zmian w kodzie.
+   Beta 1.18 (decyzja użytkownika 08.12.2026, przygotowanie do pełnej 3.0): okienka wyłączone (BETA_INFO = false). */
+const BETA_INFO = false;
 function betaInfo(key, label, then) {
-  const ver = String(call("header").version || ""), flag = `fitrpg_beta_info:${ver}:${key}`;
-  if (!/beta/i.test(ver) || localStorage.getItem(flag)) return then && then();
+  const ver = String(call("header").version || ""), flag = `${NS}beta_info:${ver}:${key}`;
+  if (!BETA_INFO || !/beta/i.test(ver) || localStorage.getItem(flag)) return then && then();
+  if (S.bgRender && !$("#modal").hidden) return;     // Beta 1.10: odświeżanie pod oknem wyniku - bez zasłaniania go
+  if (betaInfo.open === flag && !$("#modal").hidden && $("#sheet #bok")) return;   // to samo okienko już jest na ekranie
+  betaInfo.open = flag;
   sheet(`<h2>${ic("flask", 22)}Funkcja eksperymentalna</h2>
     <div class="small">„${esc(label)}” to nowość w wersji testowej <b>${esc(ver)}</b>. Może jeszcze nie działać zgodnie z założeniami.</div>
     <div class="muted small" style="margin-top:8px">Jeśli wolisz pewne działanie, poczekaj na pełną wersję. Jeśli coś działa nie tak, daj znać twórcy aplikacji.</div>
     <div class="btns"><button class="primary" id="bok">Rozumiem</button></div>`, s => {
-    $("#bok", s).onclick = () => { localStorage.setItem(flag, "1"); closeSheet(); if (then) then(); };
+    $("#bok", s).onclick = () => { localStorage.setItem(flag, "1"); betaInfo.open = ""; closeSheet(); if (then) then(); };
   });
 }
 
@@ -878,7 +1037,7 @@ function supportSheet() {
 function canAddProfile() {
   const max = S.filters.max_profiles;
   if (P.list.length < max) return true;
-  infoSheet("Limit profili", `W tej wersji aplikacji można mieć najwyżej ${max} profile.\n\nUsuń nieużywany profil (Więcej → Profile), aby dodać nowy. Więcej profili będzie dostępne w przyszłej wersji.`);
+  infoSheet("Limit profili", `W tej wersji aplikacji można mieć najwyżej ${max} profile.\n\nUsuń nieużywany profil (Więcej → Profile), aby dodać nowy.`);
   return false;
 }
 
@@ -893,14 +1052,14 @@ const MORE = () => [
                     ["stats", "chart", "Statystyki", "podsumowanie całej historii"]]],
   ["PROFILE I PRZENOSZENIE DANYCH", [["profiles", "people", "Profile", `aktywny: ${activeProfile().name} · zmień albo dodaj`],
                     ["transfer", "phones", "Przekaż na inny telefon", "np. trener ↔ podopieczny, kodami QR"],
-                    ["pc", "monitor", "Komputer", "dane na komputer i z powrotem (kod QR)"]]],
+                    ...(PC_LINK ? [["pc", "monitor", "Komputer", "dane na komputer i z powrotem (kod QR)"]] : [])]],
   ["POLEĆ I WESPRZYJ", [["share", "share", "Poleć aplikację", "kod QR do zainstalowania FitRPG"],
                     ["support", "heart", "Wesprzyj twórcę", "pomóż w rozwoju aplikacji"]]],
-  ["USTAWIENIA", [["settings", "gear", "Ustawienia", "dźwięki i wibracje, kopie zapasowe, wersja i aktualizacje"]]]];
+  ["USTAWIENIA", [["settings", "gear", "Ustawienia", "dźwięki i wibracje, grafika, kopie zapasowe, wersja i aktualizacje"]]]];
 function renderMore() {
   if (S.sub) return ({ hero: renderHero, pc: renderPC, body: renderBody, records: renderRecords, badges: renderBadges, stats: renderStats,
                        data: renderData, about: renderAbout, profiles: renderProfiles, transfer: renderTransfer, notes: renderNotes,
-                       settings: renderSettings, sound: renderSound })[S.sub]();
+                       settings: renderSettings, sound: renderSound, gfx: renderGfx, dev: renderDev })[S.sub]();
   main().innerHTML = MORE().map(([title, items]) => `<div class="dayhead"><span>${title}</span></div><div class="list menu">
     ${items.map(([k, icn, t, sub]) => `<div class="item tap" data-sub="${k}"><span class="mic">${ic(icn, 26)}</span><div class="nm"><b>${t}</b><span class="muted small">${esc(sub)}</span></div><span class="muted">›</span></div>`).join("")}</div>`).join("");
   main().onclick = e => {
@@ -927,15 +1086,20 @@ function welcomeSheet() {
   sheet(`<h2>Witaj w FitRPG!</h2><div class="small">Od czego zaczynasz?</div>
     <div class="list menu" style="margin-top:10px">
       <div class="item tap" data-w="hero"><span class="mic">${ic("sprout", 26)}</span><div class="nm"><b>Zaczynam od zera</b><span class="muted small">uzupełnię dane postaci: płeć, wiek, wzrost, waga</span></div><span class="muted">›</span></div>
-      <div class="item tap" data-w="transfer"><span class="mic">${ic("phones", 26)}</span><div class="nm"><b>Mam dane na innym telefonie</b><span class="muted small">przeniosę je kodami QR</span></div><span class="muted">›</span></div>
-      <div class="item tap" data-w="pc"><span class="mic">${ic("monitor", 26)}</span><div class="nm"><b>Mam dane na komputerze</b><span class="muted small">program FitRPG na komputer, kod QR</span></div><span class="muted">›</span></div></div>
+      <div class="item tap" data-w="import23"><span class="mic">${ic("disk", 26)}</span><div class="nm"><b>Mam dane w FitRPG 2.3.3</b><span class="muted small">skopiuję je do bety z pliku kopii (2.3.3 się nie zmieni)</span></div><span class="muted">›</span></div>
+      <div class="item tap" data-w="transfer"><span class="mic">${ic("phones", 26)}</span><div class="nm"><b>Mam dane bety na innym telefonie</b><span class="muted small">przeniosę je kodami QR</span></div><span class="muted">›</span></div></div>
     <div class="btns"><button id="wx">Później</button></div>`, s => {
-    s.querySelector(".list").onclick = e => { const it = e.target.closest("[data-w]"); if (!it) return; closeSheet(); if (it.dataset.w === "hero") return fitnessSheet(() => openSub("hero")); openSub(it.dataset.w); };
+    s.querySelector(".list").onclick = e => {
+      const it = e.target.closest("[data-w]"); if (!it) return; closeSheet();
+      if (it.dataset.w === "hero") return fitnessSheet(() => openSub("hero"));
+      if (it.dataset.w === "import23") { openSub("data"); return importFile(true); }
+      openSub(it.dataset.w);
+    };
     $("#wx", s).onclick = closeSheet;
   });
 }
 /* v2.3: ekrany w Ustawieniach wracają do Ustawień (przycisk „‹” i strzałka „wstecz” telefonu) */
-const SUB_PARENT = { sound: "settings", data: "settings", about: "settings" };
+const SUB_PARENT = { sound: "settings", gfx: "settings", data: "settings", about: "settings", dev: "settings" };
 const backBtn = () => `<button class="ghost back" id="mback">‹ ${SUB_PARENT[S.sub] ? "Ustawienia" : "Więcej"}</button>`;
 function bindBack() { $("#mback").onclick = () => { S.sub = SUB_PARENT[S.sub] || null; render(); window.scrollTo(0, 0); }; main().onclick = null; }
 
@@ -944,8 +1108,10 @@ function bindBack() { $("#mback").onclick = () => { S.sub = SUB_PARENT[S.sub] ||
 function renderSettings() {
   const c = FX.cfg();
   const items = [["sound", "sound", "Dźwięki i wibracje", `dźwięki ${c.vol ? c.vol + "%" : "wyłączone"} · wibracje ${c.vib ? "wł." : "wył."} · stoper osobno`],
+                 ["gfx", "sparkle", "Grafika i animacje", `animacje ${c.anim ? "wł." : "wył."} · RPG: ${({ full: "pełne", limited: "ograniczone", perf: "wydajność" })[FX.rpgMode()] || "pełne"}`],
                  ["data", "disk", "Kopie zapasowe", "zapisz dane w pliku albo je wczytaj"],
                  ["about", "info", "Aplikacja", "nazwa telefonu, wersja, aktualizacje, instalacja"]];
+  if (FITRPG_BETA) items.push(["dev", "dev", "Tryb developerski", devOn() ? "WŁĄCZONY · dodawanie przedmiotów, symulacja dungeonów" : "wyłączony · narzędzia do testów RPG"]);   // v3.0: tylko w becie
   main().innerHTML = backBtn() + `<div class="dayhead"><span>USTAWIENIA</span></div><div class="list menu">
     ${items.map(([k, icn, t, sub]) => `<div class="item tap" data-sub="${k}"><span class="mic">${ic(icn, 26)}</span><div class="nm"><b>${t}</b><span class="muted small">${esc(sub)}</span></div><span class="muted">›</span></div>`).join("")}</div>
     <div class="muted small" style="padding:8px 4px">Profil zmienisz w <b>Więcej → Profile</b>.</div>`;
@@ -968,8 +1134,6 @@ function renderSound() {
     ${slider("swVol", "Głośność stopera", c.swVol)}
     ${toggle("swVib", "Wibracje stopera", "", c.swVib)}
     <div class="btns"><button id="tsw">Próbka odliczania</button></div></div>
-  <div class="card"><h3>${ic("sparkle", 18)}EFEKTY</h3>
-    ${toggle("anim", "Animacje i efekty", "cząsteczki przy nowych odznakach, rekordach i awansie, połysk medali, płynne przejścia", c.anim)}</div>
   <div class="muted small" style="padding:4px 6px">${IS_IOS ? "iPhone: przełącznik wyciszenia z boku telefonu wycisza dźwięki aplikacji. Safari nie obsługuje wibracji." : "Ustawienia dotyczą tego telefonu i wszystkich profili."}</div>`;
   bindBack();
   main().querySelectorAll("input[type=range]").forEach(r => {
@@ -978,10 +1142,52 @@ function renderSound() {
   });
   main().querySelectorAll("input[type=checkbox]").forEach(b => (b.onchange = () => {
     FX.set(b.dataset.k, b.checked);
-    if (b.checked && b.dataset.k !== "anim") FX.vibrate(60, b.dataset.k === "swVib");
+    if (b.checked) FX.vibrate(60, b.dataset.k === "swVib");
   }));
   $("#tvol").onclick = () => { FX.play("record"); FX.vibrate([40, 40, 90]); FX.burst("record", { y: innerHeight * .3 }); };
   $("#tsw").onclick = () => { [0, 1, 2].forEach(i => setTimeout(() => { FX.play("swCount"); FX.vibrate(40, true); }, i * 1000)); setTimeout(() => { FX.play("swGo"); FX.vibrate(200, true); }, 3000); };
+}
+
+/* v3.0 Beta 1.9: jakość animacji i efektów osobno od dźwięków i wibracji (prośba użytkownika) */
+function renderGfx() {
+  const c = FX.cfg();
+  main().innerHTML = backBtn() + `<div class="card"><h3>${ic("sparkle", 18)}GRAFIKA I ANIMACJE</h3>
+    <label class="setrow switch"><span class="grow"><b>Animacje i efekty</b><span class="muted small">cząsteczki przy nowych odznakach, rekordach i awansie, połysk medali, płynne przejścia</span></span>
+      <input type="checkbox" id="g_anim" ${c.anim ? "checked" : ""}><i aria-hidden="true"></i></label>
+    <div class="setrow"><div class="row"><span class="grow"><b>Animacje RPG</b><span class="muted small">Pełne - wszystkie efekty; Ograniczone - bez ciągłego blasku przedmiotów i ruchu petów; Wydajność - bez animacji ciągłych, kuźnia i skrzynie od razu z wynikiem (postać jest zawsze nieruchoma)</span></span></div>
+      <div class="seg" id="rpgmode">${[["full", "Pełne"], ["limited", "Ograniczone"], ["perf", "Wydajność"]].map(([k, l]) => `<button data-rm="${k}" class="${FX.rpgMode() === k ? "on" : ""}">${l}</button>`).join("")}</div></div></div>
+  <div class="muted small" style="padding:4px 6px">Na słabszym telefonie wybierz „Wydajność”. Ustawienia dotyczą tego telefonu i wszystkich profili.</div>`;
+  bindBack();
+  $("#g_anim").onchange = e => FX.set("anim", e.target.checked);
+  $("#rpgmode").onclick = e => {                      // v3.0 Beta 1.7: tryb animacji RPG
+    const b = e.target.closest("[data-rm]"); if (!b) return;
+    FX.set("rpgMode", b.dataset.rm);
+    $("#rpgmode").querySelectorAll("[data-rm]").forEach(x => x.classList.toggle("on", x === b));
+  };
+}
+
+/* ---------------- TRYB DEVELOPERSKI (v3.0 Beta 1.3) ----------------
+   Włącznik jest ustawieniem tego telefonu (nie trafia do danych profilu); od Bety 1.10 domyślnie wyłączony - osobno dla
+   profilu i wersji (rpg.js: devOn / devSet). Narzędzia (rpg.js: devAddSheet, devSimSheet) zmieniają dane RPG
+   aktywnego profilu - bez XP i bez wpisów w historii. */
+function renderDev() {
+  if (!FITRPG_BETA) { S.sub = "settings"; return renderSettings(); }   // v3.0: bez trybu developerskiego
+  const on = devOn(), h = call("header");
+  main().innerHTML = backBtn() + `<div class="card"><h3>${ic("dev", 18)}TRYB DEVELOPERSKI</h3>
+    <div class="muted small">Narzędzia do testowania warstwy RPG: dodanie dowolnego przedmiotu, surowca, monet lub kryształów w wybranej ilości oraz symulacja przejścia dowolnej liczby dungeonów dowolnego poziomu jednym dotknięciem.</div>
+    <label class="setrow switch"><span class="grow"><b>Tryb developerski</b><span class="muted small">przycisk ${ic("dev", 14)} pojawi się też na ekranie RPG → Postać · domyślnie wyłączony (osobno dla każdego profilu, po aktualizacji bety trzeba go włączyć ponownie)</span></span>
+      <input type="checkbox" id="devsw" ${on ? "checked" : ""}><i aria-hidden="true"></i></label>
+    ${on ? `<div class="btns"><button class="primary" id="deva">${ic("chest", 15)}Dodaj przedmiot</button><button class="primary" id="devs">${ic("swords", 15)}Symuluj dungeony</button></div>` : ""}</div>
+  <div class="card small lockwhy">${ic("info", 14)}Zmiany trafiają do danych RPG profilu <b>${esc(h.name)}</b> i zostają na stałe (tak jak zwykły łup - można je sprzedać, ulepszyć albo zaklnąć). Nie dają XP i nie zmieniają poziomu, rekordów, odznak, zadań ani regularności. Przedmioty mają pochodzenie „Tryb developerski”. Do testów najlepiej użyj osobnego profilu (Więcej → Profile) albo najpierw pobierz kopię zapasową.</div>`;
+  bindBack();
+  $("#devsw").onchange = e => {
+    devSet(e.target.checked);
+    toast(e.target.checked ? "Tryb developerski włączony." : "Tryb developerski wyłączony.");
+    renderDev();
+  };
+  if ($("#deva")) $("#deva").onclick = () => devAddSheet();
+  if ($("#devs")) $("#devs").onclick = () => devSimSheet();
+  betaInfo("dev", "Tryb developerski");
 }
 
 /* ---------------- POSTAĆ ---------------- */
@@ -1202,21 +1408,39 @@ async function saveFile(name, text) {
   return "download";
 }
 function renderData() {
-  const me = activeProfile();
+  const me = activeProfile(), pre = !FITRPG_BETA && P.pre30.has(me.id);
   main().innerHTML = backBtn() + `
   <div class="card"><h3>KOPIE ZAPASOWE</h3>
     <div class="muted small">Dane są zapisane w pamięci tej aplikacji, osobno dla każdego profilu, z automatycznymi kopiami z ostatnich ${DAILY_COPIES} dni. Co jakiś czas pobierz kopię i zachowaj ją poza telefonem, np. na Dysku Google - przyda się przy zmianie albo zgubieniu telefonu.</div>
     <div class="btns"><button id="exp">Kopia profilu „${esc(me.name)}”</button></div>
     ${P.list.length > 1 ? `<div class="btns"><button id="expall">Kopia wszystkich profili (${P.list.length})</button></div>` : ""}
-    <div class="btns"><button id="imp">Wczytaj z pliku…</button></div>
-    <div class="muted small">„Wczytaj” rozpoznaje plik: kopię profilu (np. <b>fitrpg_dane.json</b> z folderu programu na komputerze - zastąpi aktywny profil albo zostanie nowym profilem), kopię wszystkich profili albo plik przekazanego profilu. Wygodniej i bez plików: <b>Więcej → Komputer</b> albo <b>Więcej → Przekaż na inny telefon</b>.</div>
+    ${FITRPG_BETA ? `<div class="btns"><button id="imp">Wczytaj kopię bety z pliku…</button></div>
+    <div class="muted small">„Wczytaj” rozpoznaje pliki FitRPG 3.0 Beta: kopię profilu (zastąpi aktywny profil albo zostanie nowym profilem), kopię wszystkich profili albo plik przekazanego profilu. Wygodniej i bez plików: <b>Więcej → Przekaż na inny telefon</b>.</div>`
+    : `<div class="btns"><button id="imp">Wczytaj z pliku…</button></div>
+    <div class="muted small">„Wczytaj” rozpoznaje plik: kopię profilu (z wersji 3.0 albo 2.3.3, także <b>fitrpg_dane.json</b> z programu na komputer - zastąpi aktywny profil albo zostanie nowym profilem), kopię wszystkich profili albo plik przekazanego profilu. Wygodniej i bez plików: <b>Więcej → Przekaż na inny telefon</b>.</div>`}
   </div>
+  ${FITRPG_BETA ? `<div class="card"><h3>IMPORT Z FITRPG 2.3.3</h3>
+    <div class="muted small">Skopiuj do bety dane z wersji 2.3.3: najpierw w 2.3.3 pobierz kopię (Ustawienia → Kopie zapasowe), potem wybierz ją tutaj. Plik z programu na komputer (<b>fitrpg_dane.json</b>) też się nada. Dane zostaną <b>skopiowane</b> do testowej wersji - aplikacja 2.3.3 i jej dane się nie zmienią.</div>
+    <div class="btns"><button id="imp23">Importuj kopię z FitRPG 2.3.3 do środowiska Beta…</button></div>
+  </div>` : ""}
+  ${pre ? `<div class="card"><h3>KOPIA SPRZED 3.0</h3>
+    <div class="muted small">Dane profilu „${esc(me.name)}” z chwili aktualizacji do wersji 3.0 - tak, jak zapisała je wersja 2.3.3 (bez warstwy RPG). Przydadzą się, gdyby trzeba było wrócić do starszej wersji: plik wczyta i 3.0, i 2.3.3.</div>
+    <div class="btns"><button id="exp30">Pobierz kopię sprzed 3.0</button></div>
+  </div>` : ""}
   <div class="muted small" id="stor" style="padding:4px 6px"></div>`;
   bindBack();
   storageInfo();
   $("#exp").onclick = () => exportProfile();
   if ($("#expall")) $("#expall").onclick = exportAll;
-  $("#imp").onclick = importFile;
+  $("#imp").onclick = () => importFile(false);
+  if ($("#imp23")) $("#imp23").onclick = () => importFile(true);
+  if ($("#exp30")) $("#exp30").onclick = exportPre30;
+}
+async function exportPre30() {                        // v3.0: dane profilu sprzed aktualizacji (format 2.3.3)
+  const me = activeProfile(), t = await kvGet("przed30:" + me.id);
+  if (!t) return toast("Ten profil nie ma kopii sprzed 3.0.");
+  const r = await saveFile(P.list.length > 1 ? `fitrpg_dane_przed_3.0_${safeName(me.name)}.json` : "fitrpg_dane_przed_3.0.json", t);
+  if (r !== "abort") toast("Kopia sprzed 3.0 gotowa.");
 }
 function storageInfo() {
   const el = $("#stor"); if (!el) return;
@@ -1227,7 +1451,9 @@ function storageInfo() {
 async function exportProfile() {
   await S.saving;
   const me = activeProfile();
-  const r = await saveFile(P.list.length > 1 ? `fitrpg_dane_${safeName(me.name)}.json` : "fitrpg_dane.json", W.export_data());
+  const r = FITRPG_BETA
+    ? await saveFile(P.list.length > 1 ? `fitrpg_v3beta_profil_${safeName(me.name)}.json` : "fitrpg_v3beta_profil.json", W.export_beta(APP_VERSION))
+    : await saveFile(P.list.length > 1 ? `fitrpg_dane_${safeName(me.name)}.json` : "fitrpg_dane.json", W.export_data());   // v3.0: jak w 2.3.3
   if (r !== "abort") { localStorage.setItem(pk(KEY_BACKUP), nowIso()); toast("Kopia profilu gotowa."); }
 }
 async function exportAll() {                          // dane jako gotowy tekst z pamięci - bez przetwarzania w JavaScripcie
@@ -1237,19 +1463,26 @@ async function exportAll() {                          // dane jako gotowy tekst 
     const t = await kvGet("dane:" + p.id);
     if (t) parts.push(`{"uid":${JSON.stringify(p.id)},"name":${JSON.stringify(p.name)},"links":${JSON.stringify(p.links || [])},"data":${t}}`);
   }
-  const text = `{"format":"fitrpg-kopia-profili","v":1,"created":${JSON.stringify(nowIso())},"app":${JSON.stringify(APP_VERSION)},"profiles":[${parts.join(",")}]}`;
-  const r = await saveFile(`fitrpg_profile_${today()}.json`, text);
+  const head = FITRPG_BETA ? `"format":${JSON.stringify(BETA_FORMAT)},"kind":"wszystkie_profile"` : `"format":${JSON.stringify(BACKUP_FORMAT)}`;   // v3.0: format 2.3.3
+  const text = `{${head},"v":1,"created":${JSON.stringify(nowIso())},"app":${JSON.stringify(APP_VERSION)},"profiles":[${parts.join(",")}]}`;
+  const r = await saveFile(FITRPG_BETA ? "fitrpg_v3beta_wszystkie_profile.json" : `fitrpg_profile_${today()}.json`, text);
   if (r !== "abort") { const t = nowIso(); P.list.forEach(p => localStorage.setItem(KEY_BACKUP + ":" + p.id, t)); toast("Kopia wszystkich profili gotowa."); }
 }
-async function importFile() {
+/* v3.0 Beta: zwykłe „Wczytaj” przyjmuje tylko pliki bety (znacznik FITRPG_V3BETA). Kopia z 2.3.3 - wyłącznie przez
+   świadomy import (stable = true), z ostrzeżeniem, że dane zostaną skopiowane do testowej wersji. */
+async function importFile(stable = false) {
   if (getRun()) return toast("Najpierw zakończ trwający dungeon.", 4000);
   const files = await pickFiles(false); if (!files.length) return;
   const f = files[0], info = call("inspect_file", f.text);
   if (!info.ok) return toast(info.error, 5000);
+  if (!FITRPG_BETA) stable = false;                   // v3.0: kopie z 2.3.3 i 3.0 wczytuje zwykłe „Wczytaj z pliku”
+  else if (!stable && info.origin === "stable") return infoSheet("Kopia z FitRPG 2.3.3", "To plik z wersji 2.3.3. Aby skopiować jego dane do bety, użyj przycisku „Importuj kopię z FitRPG 2.3.3 do środowiska Beta” (Ustawienia → Kopie zapasowe).");
+  if (stable && info.origin !== "stable") return infoSheet("Import z FitRPG 2.3.3", "To nie jest kopia z wersji 2.3.3. Pliki bety wczytasz przyciskiem „Wczytaj kopię bety z pliku”.");
   if (info.kind === "profil") { const r = call("px_load", f.text, true); return r.ok ? pxDecide(r) : infoSheet("Plik profilu", r.error); }
-  if (info.kind === "kopia_profili") return restoreSheet(f, info);
+  if (info.kind === "kopia_profili") return restoreSheet(f, info, stable);
   const me = activeProfile();
-  sheet(`<h2>Wczytać kopię?</h2><pre class="txt small">Plik: ${esc(f.name)}\nProfil: ${esc(info.name || "?")} · wpisów: ${info.entries} · XP: ${info.total}</pre>
+  sheet(`<h2>${stable ? "Importować kopię z 2.3.3?" : "Wczytać kopię?"}</h2><pre class="txt small">Plik: ${esc(f.name)}\nProfil: ${esc(info.name || "?")} · wpisów: ${info.entries} · XP: ${info.total}</pre>
+    ${stable ? `<div class="small" style="margin:6px 0">Dane zostaną <b>skopiowane do testowej wersji 3.0 Beta</b>. Aplikacja 2.3.3 i jej dane się nie zmienią. Nagrody RPG (monety, przedmioty) przysługują dopiero za nowe treningi w becie - nie za historię z 2.3.3.</div>` : ""}
     <div class="btns"><button class="primary" id="i1">Dodaj jako nowy profil</button></div>
     <div class="btns"><button class="danger" id="i2">Zastąp profil „${esc(me.name)}”</button><button id="i0">Anuluj</button></div>
     <div class="muted small">Przy zastąpieniu poprzednie dane profilu zostają w kopii automatycznej.</div>`, s => {
@@ -1267,9 +1500,10 @@ async function importFile() {
     };
   });
 }
-function restoreSheet(f, info) {
+function restoreSheet(f, info, stable = false) {
   const have = new Set(P.list.map(p => p.id));
-  sheet(`<h2>Przywrócić profile z kopii?</h2><pre class="txt small">Plik: ${esc(f.name)}${info.created ? "\nUtworzono: " + esc(info.created.replace("T", " ")) : ""}\n\n${info.profiles.map(p => `• ${p.name}: wpisów ${p.entries}, XP ${p.total}${have.has(p.uid) ? "  (zastąpi profil na tym telefonie)" : "  (nowy)"}`).join("\n")}</pre>
+  sheet(`<h2>${stable ? "Importować profile z 2.3.3?" : "Przywrócić profile z kopii?"}</h2><pre class="txt small">Plik: ${esc(f.name)}${info.created ? "\nUtworzono: " + esc(info.created.replace("T", " ")) : ""}\n\n${info.profiles.map(p => `• ${p.name}: wpisów ${p.entries}, XP ${p.total}${have.has(p.uid) ? "  (zastąpi profil na tym telefonie)" : "  (nowy)"}`).join("\n")}</pre>
+    ${stable ? `<div class="small" style="margin:6px 0">Dane zostaną <b>skopiowane do testowej wersji 3.0 Beta</b>. Aplikacja 2.3.3 i jej dane się nie zmienią.</div>` : ""}
     <div class="muted small">Profile, które już są na tym telefonie, dostaną dane z kopii (poprzednie zostają w kopii automatycznej). Pozostałe zostaną dodane.</div>
     <div class="btns"><button id="r0">Anuluj</button><button class="primary" id="r1">Przywróć</button></div>`, s => {
     $("#r0", s).onclick = closeSheet;
@@ -1321,6 +1555,9 @@ async function handleLinkHash() {
   const h = new URLSearchParams(location.hash.slice(1));
   if (!h.get("fitrpg_wynik") && !h.get("polacz")) return null;
   history.replaceState(null, "", location.pathname + location.search);      // dane i kod znikają z paska adresu
+  if (!PC_LINK) return () => infoSheet("Komputer", FITRPG_BETA
+    ? "W wersji 3.0 Beta wymiana danych z programem na komputer jest niedostępna (program na komputer zna tylko wersję 2.3.3). Dane bety przenosisz na inny telefon: Więcej → Przekaż na inny telefon."
+    : "W wersji 3.0 wymiana danych z programem na komputer jest na razie niedostępna (program na komputer zna tylko wersję 2.3.3). Dane przenosisz na inny telefon: Więcej → Przekaż na inny telefon, a kopię zapiszesz w pliku: Ustawienia → Kopie zapasowe.");
   S.tab = "more"; S.sub = "pc";
   if (h.get("polacz")) { S.link = parseLink("polacz=" + h.get("polacz")); return null; }
   const p = JSON.parse(localStorage.getItem(KEY_LINK_PEND) || "null");
@@ -1524,7 +1761,7 @@ function renderAbout() {
    Profile są niezależne (np. podopieczni trenera personalnego): każdy ma własne dane, kopie, serie w toku, dungeon
    i wymianę z komputerem. Przekazanie i wymiana z komputerem dotyczą zawsze tylko AKTYWNEGO profilu.
    Przełączanie i zarządzanie: Więcej → Profile (v2.3: przycisk w nagłówku otwiera Ustawienia). */
-const profStats = p => `${p.n ?? "?"} wpisów · ${p.xp ?? 0} XP${p.last ? " · ostatni trening " + p.last : ""}`;
+const profStats = p => `${p.n ?? "?"} wpisów · ${p.xp ?? 0} XP${p.last ? " · ostatni trening " + p.last : ""}${p.unrel ? ` · <b class="neg">wpisy do weryfikacji</b>` : ""}`;
 const profRows = (me, attr) => P.list.map(p => `<div class="item tap" ${attr}="${p.id}"><span class="mic">${ic(p.id === me.id ? "check" : "ring", 20)}</span>
   <div class="nm"><b>${esc(p.name)}${p.id === me.id ? ` <span class="pill on">aktywny</span>` : ""}</b><span class="muted small">${profStats(p)}</span></div><span class="muted">›</span></div>`).join("");
 function renderProfiles() {
@@ -1608,7 +1845,10 @@ function deleteSheet(p) {
     $("#d0", s).onclick = closeSheet;
     $("#d1", s).onclick = async () => {
       const t = await kvGet("dane:" + p.id);
-      const r = await saveFile(`fitrpg_dane_${safeName(p.name)}.json`, t || "{}");
+      const r = FITRPG_BETA
+        ? await saveFile(`fitrpg_v3beta_profil_${safeName(p.name)}.json`,
+          `{"format":${JSON.stringify(BETA_FORMAT)},"kind":"profil","v":1,"created":${JSON.stringify(nowIso())},"app":${JSON.stringify(APP_VERSION)},"data":${t || "{}"}}`)
+        : await saveFile(`fitrpg_dane_${safeName(p.name)}.json`, t || "{}");      // v3.0: jak w 2.3.3
       if (r === "abort") return toast("Kopia nie została zapisana - profil nie został usunięty.", 4000);
       del();
     };
@@ -1690,7 +1930,7 @@ function pxReceive() {
   const got = {};
   let tid = null, n = 0;
   openScanner("Odbierz profil", "Na drugim telefonie: <b>Więcej → Przekaż na inny telefon → Ten telefon WYSYŁA</b>. Skieruj aparat na zmieniające się kody - zbieram je po kolei.", t => {
-    const m = /^FP1([0-9A-Z]{4})(\d{3})(\d{3})([\s\S]*)\.$/.exec(t);
+    const m = (FITRPG_BETA ? /^FB3([0-9A-Z]{4})(\d{3})(\d{3})([\s\S]*)\.$/ : /^FP1([0-9A-Z]{4})(\d{3})(\d{3})([\s\S]*)\.$/).exec(t);   // beta: ramki FB3; 3.0: FP1 jak 2.3.3
     if (!m) return false;
     const k = +m[2], N = +m[3];
     if (m[1] !== tid) { tid = m[1]; n = N; Object.keys(got).forEach(x => delete got[x]); }   // nowy przekaz (np. „Wyślij całość”)
@@ -1785,7 +2025,7 @@ async function pxFinish(me, choice, a) {
    nie ma przycisku instalacji - instrukcja krok po kroku (dane z Safari nie przechodzą do aplikacji, więc najpierw
    instalacja). */
 const STANDALONE = (window.matchMedia && matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
-const KEY_INSTALL_LATER = "fitrpg_instalacja_pozniej";
+const KEY_INSTALL_LATER = NS + "instalacja_pozniej";
 window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); S.installEvt = e; refreshInstallUI(); });
 window.addEventListener("appinstalled", () => { S.installEvt = null; S.installed = true; refreshInstallUI(); installedSheet(); });
 if (!STANDALONE && navigator.getInstalledRelatedApps)                  // aplikacja już zainstalowana (Chrome, Android)
@@ -1869,6 +2109,12 @@ function registerSW() {
     if (reg.waiting && navigator.serviceWorker.controller) offer(reg.waiting);
     reg.addEventListener("updatefound", () => { const w = reg.installing; w.addEventListener("statechange", () => { if (w.state === "installed" && navigator.serviceWorker.controller) offer(w); }); });
     setInterval(() => reg.update(), 3600 * 1000);
+    // v3.0 Beta: 2.3.3 (ten sam adres) przy swojej aktualizacji kasuje cudze pamięci podręczne - poproś service worker
+    // bety o sprawdzenie i uzupełnienie plików, gdy jest internet (dane w IndexedDB nie są zagrożone). W pełnej wersji
+    // 3.0 to samo zabezpiecza przed pamięcią skasowaną z zewnątrz (np. przez starą kartę 2.3.3 w tle).
+    const check = () => { const w = reg.active || navigator.serviceWorker.controller; if (w && navigator.onLine) w.postMessage("sprawdz"); };
+    navigator.serviceWorker.ready.then(check);
+    window.addEventListener("online", check);
   }).catch(e => console.warn("SW:", e));
   // przeładowanie tylko po dotknięciu paska „Dostępna nowa wersja” (v2.1.1). Wcześniej przy PIERWSZYM uruchomieniu
   // świeżo zainstalowany service worker przejmował stronę i aplikacja sama się przeładowywała - wyglądało to jak
